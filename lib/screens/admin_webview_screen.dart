@@ -92,9 +92,8 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
     _blankCheck?.cancel();
     _learnLimit?.cancel();
     if (_oneSession) {
-      // Hand the router's only session back to the app.
-      unawaited(_web.loadRequest(Uri.parse('$_scheme://$_host/stclogout.cmd')).catchError((_) {}));
-      Timer(const Duration(seconds: 2), DzsZnidFtthDriver.takeBackSession);
+      // The app shares this page's login, so there is nothing to log out.
+      Timer.run(DzsZnidFtthDriver.takeBackSession);
     }
     super.dispose();
   }

@@ -102,7 +102,7 @@ class RouterHttpClient {
     _applyHeaders(req, headers);
     if (body != null) {
       final bytes = utf8.encode(body);
-      req.headers.set(HttpHeaders.contentLengthHeader, bytes.length);
+      req.contentLength = bytes.length;
       req.add(bytes);
     }
     final res = await req.close().timeout(timeout);
@@ -110,17 +110,14 @@ class RouterHttpClient {
   }
 
   void _applyHeaders(HttpClientRequest req, Map<String, String>? extra) {
-    req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0 (Android; NetMaster/1.0)');
-    if (_cookies.isNotEmpty) {
-      req.headers.set(HttpHeaders.cookieHeader, cookieHeader);
-    }
-    extra?.forEach((k, v) => req.headers.set(k, v));
+    // Dart writes names in small letters, which some router servers miss.
+    void set(String name, String value) => req.headers.set(name, value, preserveHeaderCase: true);
+    set('User-Agent', 'Mozilla/5.0 (Android; NetMaster/1.0)');
+    if (_cookies.isNotEmpty) set('Cookie', cookieHeader);
+    extra?.forEach(set);
   }
 
   Future<RouterHttpResponse> _readResponse(HttpClientResponse res, {Uri? fallbackUri}) async {
-    for (final cookie in res.cookies) {
-      _cookies[cookie.name] = cookie.value;
-    }
     final rawSetCookie = res.headers[HttpHeaders.setCookieHeader];
     if (rawSetCookie != null) {
       for (final line in rawSetCookie) {

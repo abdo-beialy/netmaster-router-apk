@@ -7,6 +7,8 @@ import 'screens/settings_screen.dart';
 import 'screens/speed_screen.dart';
 import 'screens/wifi_screen.dart';
 import 'services/app_state.dart';
+import 'services/dzs_driver.dart';
+import 'services/router_browser.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/ui.dart';
@@ -15,6 +17,8 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   // Draw first; saved settings and the router load behind the first frame.
   final state = AppState();
+  DzsZnidFtthDriver.openBrowser = RouterWebBrowser.new;
+  DzsZnidFtthDriver.onSessionBack = state.reload;
   runApp(NetBigApp(state: state));
   state.init();
 }

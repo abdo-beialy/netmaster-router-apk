@@ -6,7 +6,9 @@ import 'package:flutter/widgets.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'app_state.dart';
+import 'dzs_driver.dart';
 import 'gateway_detector.dart';
+import 'router_browser.dart';
 
 /// Wakes the phone at the next schedule start/end, even with the app closed,
 /// so the block or release is sent to the router on time.
@@ -50,6 +52,7 @@ class ScheduleAlarm {
 Future<void> scheduleAlarmFired() async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
+  DzsZnidFtthDriver.openBrowser = RouterWebBrowser.new;
   var done = false;
   // Set the retry first: if the system stops us midway, it still comes back.
   await ScheduleAlarm.arm(DateTime.now().add(ScheduleAlarm.retry));

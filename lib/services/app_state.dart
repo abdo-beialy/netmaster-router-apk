@@ -380,7 +380,9 @@ class AppState extends ChangeNotifier {
     final driver = _driver = _createDriver(profile);
     DriverAuthResult auth;
     try {
-      final login = _login = driver.connect().timeout(const Duration(seconds: 15));
+      final login = _login = driver.connect().timeout(
+          // The one that logs in through the router's page has to load it first.
+          Duration(seconds: profile.type == RouterType.dzsZnidFtth ? 45 : 15));
       notifyListeners();
       auth = await login;
     } catch (e) {

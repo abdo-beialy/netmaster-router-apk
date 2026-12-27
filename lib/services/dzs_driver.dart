@@ -143,6 +143,16 @@ class MacFilterPage {
   }
 }
 
+/// `tried` tells whether the login was really sent to the router.
+typedef BrowserLogin = ({bool ok, bool tried, String says});
+
+/// The router's own web page, used as the way in.
+abstract class RouterBrowser {
+  Future<BrowserLogin> signIn(String base, String user, String password);
+  Future<RouterHttpResponse> get(String path);
+  void close();
+}
+
 /// DZS ZNID fiber routers, written from the real pages of the
 /// ZNID-GPON-2428B1 that STC installs. It allows one session at a time, so
 /// requests run one by one and the session is given back when idle.
@@ -152,6 +162,14 @@ class DzsZnidFtthDriver extends RouterDriver {
   String? _digest;
   bool _basic = false, _signedIn = false, _closed = false;
   String _loginResult = '';
+
+  /// Set by the app; without it the driver logs in by itself.
+  static RouterBrowser Function()? openBrowser;
+
+  /// Called when the router's page was closed and the app may go on.
+  static void Function()? onSessionBack;
+  RouterBrowser? _browser;
+  bool _viaBrowser = false;
   Timer? _idle;
 
   DzsZnidFtthDriver(super.profile);
@@ -169,7 +187,7 @@ class DzsZnidFtthDriver extends RouterDriver {
       try {
         return await job();
       } finally {
-        if (_signedIn && !_closed) _idle = Timer(const Duration(seconds: 30), signOut);
+        if (_signedIn && !_closed) _idle = Timer(const Duration(minutes: 2), signOut);
       }
     });
     _queue = turn.then((_) {}, onError: (_) {});
@@ -184,8 +202,10 @@ class DzsZnidFtthDriver extends RouterDriver {
   }
 
   static void takeBackSession() {
+    if (_lent == null) return;
     _lent?.complete();
     _lent = null;
+    onSessionBack?.call();
   }
 
   @override
@@ -203,7 +223,10 @@ class DzsZnidFtthDriver extends RouterDriver {
   void dispose() {
     _closed = true;
     _idle?.cancel();
-    signOut().whenComplete(_http.close);
+    signOut().whenComplete(() {
+      _http.close();
+      _browser?.close();
+    });
   }
 
   // ---- pages ----
@@ -226,7 +249,8 @@ class DzsZnidFtthDriver extends RouterDriver {
     return referer;
   }
 
-  Future<RouterHttpResponse> _raw(String path) => _http.get(_uri(path), headers: _headers('GET', path));
+  Future<RouterHttpResponse> _raw(String path) =>
+      _viaBrowser ? _browser!.get(path) : _http.get(_uri(path), headers: _headers('GET', path));
 
   static bool isSignedOut(String body) =>
       RegExp('stcLoggedOff|stcButtonsOff|activatesession', caseSensitive: false).hasMatch(body);
@@ -258,11 +282,36 @@ class DzsZnidFtthDriver extends RouterDriver {
   }
 
   DateTime? _refusedAt;
+  String _pageProblem = '';
 
   Future<bool> _signIn() async {
     // Wrong logins can lock the router, so they are not repeated in a row.
     final refused = _refusedAt;
     if (refused != null && DateTime.now().difference(refused) < const Duration(minutes: 1)) return false;
+
+    if (_digest == null && !_basic && openBrowser != null) {
+      var how = '';
+      try {
+        final login = await (_browser ??= openBrowser!())
+            .signIn('$_scheme://${profile.gatewayIp}', profile.username, profile.password);
+        _viaBrowser = _signedIn = login.ok;
+        how = login.says;
+        if (login.ok) {
+          _live = this;
+          _loginResult = 'Logged in through the router page ($_scheme)';
+          return true;
+        }
+        if (login.tried) {
+          _refusedAt = DateTime.now();
+          _loginResult = 'Login refused by the router page ($_scheme): $how';
+          return false;
+        }
+      } catch (e) {
+        how = '$e';
+      }
+      _viaBrowser = false;
+      _pageProblem = 'page: $how; ';
+    }
 
     var response = const RouterHttpResponse(statusCode: 0, body: '', headers: {});
     if (_digest == null && !_basic) {
@@ -297,7 +346,7 @@ class DzsZnidFtthDriver extends RouterDriver {
     final cookies = _http.cookieHeader.split(';').map((c) => c.split('=').first.trim()).where((c) => c.isNotEmpty);
     _loginResult = _signedIn
         ? 'Logged in ($_scheme)'
-        : 'Login refused ($_scheme, logon ${response.statusCode}/${response.body.length}, '
+        : 'Login refused ($_scheme, ${_pageProblem}logon ${response.statusCode}/${response.body.length}, '
             'page ${check.statusCode}/${check.body.length}, cookies ${cookies.isEmpty ? '-' : cookies.join(',')}'
             '${says == null ? '' : ', "$says"'})';
     return _signedIn;

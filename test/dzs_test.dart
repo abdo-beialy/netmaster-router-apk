@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:netmaster_router/models/router_models.dart';
 import 'package:netmaster_router/services/dzs_driver.dart';
 import 'package:netmaster_router/services/router_driver.dart';
+import 'package:netmaster_router/services/router_http.dart';
 
 /// Behaves like the STC ZNID-GPON-2428B1: one session, a new key on every
 /// page, a separate block list per network, and pages written in script.
@@ -163,6 +164,22 @@ ${(lists[network] ?? []).map((m) => "<tr><td align='center'>$m</td><td><input ty
   }
 }
 
+class FakeBrowser implements RouterBrowser {
+  final BrowserLogin login;
+  final paths = <String>[];
+  FakeBrowser(this.login);
+  @override
+  Future<BrowserLogin> signIn(String base, String user, String password) async => login;
+  @override
+  Future<RouterHttpResponse> get(String path) async {
+    paths.add(path);
+    return const RouterHttpResponse(statusCode: 200, body: "var rxLvlDbm = '-20';", headers: {});
+  }
+
+  @override
+  void close() {}
+}
+
 void main() {
   late FakeZnid znid;
   late DzsZnidFtthDriver driver;
@@ -175,6 +192,7 @@ void main() {
     driver = make();
   });
   tearDown(() async {
+    DzsZnidFtthDriver.openBrowser = null;
     await driver.signOut();
     driver.dispose();
     await znid.server.close(force: true);
@@ -257,6 +275,29 @@ void main() {
     expect(znid.logins, 1);
     DzsZnidFtthDriver.takeBackSession();
     expect(await waiting, isEmpty);
+  });
+
+  test('goes through the router page when the app has one', () async {
+    final page = FakeBrowser((ok: true, tried: true, says: ''));
+    DzsZnidFtthDriver.openBrowser = () => page;
+    expect((await driver.connect()).limited, isFalse);
+    expect((await driver.fetchLineStats()).opticalRxDbm, -20);
+    expect(page.paths, ['/stcFiberStatus.html']);
+    expect(znid.logins, 0);
+  });
+
+  test('a login the page refused is not sent a second time', () async {
+    DzsZnidFtthDriver.openBrowser = () => FakeBrowser((ok: false, tried: true, says: 'Invalid user'));
+    final r = await driver.connect();
+    expect(r.limited, isTrue);
+    expect(r.message, contains('Invalid user'));
+    expect(znid.logins, 0);
+  });
+
+  test('logs in by itself when the page does not open', () async {
+    DzsZnidFtthDriver.openBrowser = () => FakeBrowser((ok: false, tried: false, says: 'no login form'));
+    expect((await driver.connect()).limited, isFalse);
+    expect(znid.logins, 1);
   });
 
   test('restart uses the address of the router button', () async {
