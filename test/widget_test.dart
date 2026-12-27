@@ -174,7 +174,7 @@ void main() {
   test('Router types expose real photos and channel-switch support', () {
     expect(RouterType.huaweiEg8145v5Ftth.imageBytes, isNotNull);
     expect(RouterType.dzsZnidFtth.imageBytes, isNotNull);
-    expect(RouterType.dzsZnidFtth.supportsChannelSwitch, isFalse);
+    expect(RouterType.dzsZnidFtth.supportsChannelSwitch, isTrue);
     expect(RouterType.genericLan.supportsChannelSwitch, isFalse);
   });
 
@@ -184,8 +184,8 @@ void main() {
   });
 
   test('Update fallback version matches pubspec release (no update loop)', () {
-    expect(AppUpdateService.currentVersion, '1.3.1');
-    expect(AppUpdateService.isNewerVersion('1.3.1', AppUpdateService.currentVersion), isFalse);
+    expect(AppUpdateService.currentVersion, '1.4.0');
+    expect(AppUpdateService.isNewerVersion('1.4.0', AppUpdateService.currentVersion), isFalse);
   });
 
   test('Device naming Arabic fallback, never Connected Device', () {

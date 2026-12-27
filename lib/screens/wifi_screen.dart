@@ -131,6 +131,9 @@ class _WifiFormState extends State<_WifiForm> {
     if (names.any((n) => n.isEmpty || utf8.encode(n).length > 32)) {
       return t('اسم الشبكة لازم يكون من حرف لـ 32 حرف.', 'The network name must be 1 to 32 characters.');
     }
+    if (widget.guest && _on && _pass.text.isEmpty && (_loaded?.guestPassword ?? '').isEmpty) {
+      return t('اكتب باسورد لشبكة الضيوف عشان متبقاش مفتوحة لأي حد.', 'Set a guest password so the network is not open to anyone.');
+    }
     final keys = [_pass.text, if (!widget.guest && _loaded?.ssid5 != null) _pass5.text];
     if (keys.any((k) => k.isNotEmpty && (k.length < 8 || k.length > 63))) {
       return t('الباسورد لازم يكون من 8 لـ 63 حرف.', 'The password must be 8 to 63 characters.');
@@ -170,7 +173,8 @@ class _WifiFormState extends State<_WifiForm> {
           WifiSaveOutcome.confirmed => t('اتحفظ، والراوتر أكد التغيير', 'Saved, and the router confirmed it'),
           WifiSaveOutcome.unconfirmed => t('اتبعت للراوتر، بس مقدرناش نتأكد. لو الواي فاي فصل، اتصل بالبيانات الجديدة.',
               'Sent, but we could not confirm it. If Wi-Fi dropped, join with the new details.'),
-          WifiSaveOutcome.failed => t('الراوتر محفظش التغيير', 'The router did not save the change'),
+          WifiSaveOutcome.failed => t('الراوتر محفظش التغيير', 'The router did not save the change') +
+              (state.commandProblem.isEmpty ? '' : '\n\u2066${state.commandProblem}\u2069'),
         });
   }
 

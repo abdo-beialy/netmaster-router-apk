@@ -224,6 +224,8 @@ class _MainShellState extends State<MainShell> {
           child: MediaQuery.removePadding(
             context: context,
             removeBottom: true,
+            // Without this the bar keeps room for the clock and grows upwards.
+            removeTop: true,
             child: ListenableBuilder(
               listenable: state,
               builder: (context, _) {

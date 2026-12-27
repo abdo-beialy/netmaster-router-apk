@@ -48,6 +48,7 @@ extension RouterTypeMeta on RouterType {
 
   bool get supportsChannelSwitch =>
       this == RouterType.huaweiEg8145v5Ftth ||
+      this == RouterType.dzsZnidFtth ||
       this == RouterType.zteVdsl ||
       this == RouterType.huawei5gHilink ||
       this == RouterType.zte5gCpe;
@@ -119,8 +120,8 @@ extension RouterTypeMeta on RouterType {
         return const RouterCapabilities(
           supportsPerDeviceSpeedLimit: false,
           supportsBlockDevice: true,
-          supportsWifiControl: false,
-          supportsGuestWifi: false,
+          supportsWifiControl: true,
+          supportsGuestWifi: true,
           supportsLineStats: true,
           supportsSms: false,
           supportsReboot: true,

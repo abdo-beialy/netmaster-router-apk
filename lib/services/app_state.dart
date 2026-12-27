@@ -72,7 +72,7 @@ class AppState extends ChangeNotifier {
   static const _kLimitsPrefix = 'nm_limits_v1_';
   static const _kDevicesPrefix = 'nm_devices_v1_';
   static const _kLinkPrefix = 'nm_link_v1_';
-  static const _kBaselinePrefix = 'nm_baseline_v1_';
+  static const _kBaselinePrefix = 'nm_baseline_v2_';
 
   final FlutterSecureStorage _secureStorage;
   final RouterDriver Function(RouterProfile) _createDriver;
@@ -143,6 +143,7 @@ class AppState extends ChangeNotifier {
   bool get isLoadingWifi => _isLoadingWifi;
   RouterLink get link => _link;
   String get connectionMessage => _connectionMessage;
+  String get commandProblem => _driver?.problem ?? '';
   String? get myIp => _myIp;
   AppStrings get s => AppStrings(_isArabic);
   String t(String ar, String en) => _isArabic ? ar : en;
@@ -474,7 +475,7 @@ class AppState extends ChangeNotifier {
       }
       // Devices present the first time a router is opened are taken as known;
       // whoever appears later is flagged as new.
-      if (raw.isNotEmpty && !(prefs.getBool('$_kBaselinePrefix$id') ?? false)) {
+      if (raw.any((d) => d.hasRealMac) && !(prefs.getBool('$_kBaselinePrefix$id') ?? false)) {
         _trustedMacs.addAll(raw.where((d) => d.hasRealMac && d.isTrusted).map((d) => d.mac));
         await prefs.setStringList(_kTrustedMacsKey, _trustedMacs.toList());
         await prefs.setBool('$_kBaselinePrefix$id', true);

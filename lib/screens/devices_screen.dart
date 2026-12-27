@@ -17,7 +17,8 @@ String commandMessage(AppState state, CommandResult r, {required String done}) =
       CommandResult.sent => state.t('الأمر اتبعت، بس الراوتر مأكدش التنفيذ. جرّب من الجهاز نفسه.',
           'Sent, but the router did not confirm it. Check on the device itself.'),
       CommandResult.failed => state.t('الراوتر منفذش الأمر. راجع بيانات الدخول أو جرّب تاني.',
-          'The router did not apply this. Check the login details or try again.'),
+          'The router did not apply this. Check the login details or try again.') +
+          (state.commandProblem.isEmpty ? '' : '\n\u2066${state.commandProblem}\u2069'),
       CommandResult.unsupported =>
         state.t('الراوتر ده مش بيدعم الأمر ده من التطبيق.', 'This router does not support this from the app.'),
     };

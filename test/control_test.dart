@@ -52,6 +52,8 @@ class FakeRouter implements RouterDriver {
   @override
   void dispose() {}
   @override
+  String get problem => '';
+  @override
   Future<void> signOut() async {}
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);

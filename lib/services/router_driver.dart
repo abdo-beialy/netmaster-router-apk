@@ -96,6 +96,9 @@ abstract class RouterDriver {
   Future<bool> reboot();
   void dispose() {}
 
+  /// Why the last command failed, in the router's words when it gave any.
+  String get problem => '';
+
   /// Ends the router session; matters for routers that allow only one.
   Future<void> signOut() async {}
 

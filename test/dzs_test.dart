@@ -173,7 +173,38 @@ class FakeBrowser implements RouterBrowser {
   @override
   Future<RouterHttpResponse> get(String path) async {
     paths.add(path);
-    return const RouterHttpResponse(statusCode: 200, body: "var rxLvlDbm = '-20';", headers: {});
+    final radio = path.endsWith('1') ? 1 : 0;
+    final body = path.contains('zhnwladv')
+        ? "var channel = '${channels[radio]}';"
+        : path.contains('zhnwlsecurity')
+            ? "var ssidIdx = 'wl$radio'; var wpaPskKey = 'key12345';"
+            : path.contains('zhnwlcfg')
+                ? "var ssid = 'Home$radio'; var enbl='1'; var enbl_radio='1'; var hide='0';"
+                : "var rxLvlDbm = '-20';";
+    return RouterHttpResponse(statusCode: 200, body: body, headers: const {});
+  }
+
+  final channels = ['1', '36'];
+  final saved = <String>[];
+  String? refuse;
+  bool guestOn = false;
+
+  @override
+  Future<RouterPage> read(String path, {String? network}) async => (
+        vars: {'mode': network == 'wl0_1' ? 'open' : 'psk2', 'wpaPskKey': network == 'wl0_1' ? 'guest1234' : 'key12345'},
+        text: '',
+        controls: [
+          (name: 'wlEnbl_wl0v1', type: 'checkbox', value: 'on', on: guestOn),
+          (name: 'wlSsid_wl0v1', type: 'text', value: 'Guest1', on: false),
+        ],
+      );
+
+  @override
+  Future<void> fill(String path, List<PageField> fields, {String? network}) async {
+    if (refuse != null) throw StateError(refuse!);
+    saved.add('$path ${network ?? ''} ${fields.map((f) => '${f.name}=${f.value}').join(' ')}');
+    if (path.contains('zhnwladv')) channels[path.endsWith('1') ? 1 : 0] = fields.single.value;
+    if (fields.any((f) => f.name.contains('Enbl_wl0v1'))) guestOn = true;
   }
 
   @override
@@ -283,7 +314,39 @@ void main() {
     expect((await driver.connect()).limited, isFalse);
     expect((await driver.fetchLineStats()).opticalRxDbm, -20);
     expect(page.paths, ['/stcFiberStatus.html']);
+    expect(await driver.setWifiChannel(6), CommandResult.confirmed);
+    expect(await driver.setWifiChannel(44, is5Ghz: true), CommandResult.confirmed);
+    expect(page.channels, ['6', '44']);
     expect(znid.logins, 0);
+  });
+
+  test('fills the Wi-Fi pages, and a guest network always gets a password', () async {
+    final page = FakeBrowser((ok: true, tried: true, says: ''));
+    DzsZnidFtthDriver.openBrowser = () => page;
+    await driver.connect();
+    final now = await driver.fetchWifiConfig();
+    expect((now.ssid24, now.ssid5, now.guestSsid, now.guestEnabled), ('Home0', 'Home1', 'Guest1', false));
+    expect(await driver.updateWifiConfig(now, now.copyWith(guestSsid: 'Visitors', guestPassword: 'guest1234', guestEnabled: true)), isTrue);
+    expect(page.saved, [
+      '/zhnwlsecurity.cmd?curRadio=0 wl0_1 ^wlAuthMode\$=psk2 wpa_?psk|psk_?key|passphrase=guest1234',
+      r'/zhnwlcfg.cmd?curRadio=0  ^wlEnbl_wl0v1$=1 ^wl\w*ssid\w*_wl0v1$=Visitors',
+    ]);
+    expect((await driver.fetchWifiConfig()).guestPassword, 'guest1234');
+    page.saved.clear();
+    expect(await driver.updateWifiConfig(now, now.copyWith(ssid24: 'New', password5: 'other5678')), isTrue);
+    expect(page.saved, [
+      '/zhnwlsecurity.cmd?curRadio=1 wl1 wpa_?psk|psk_?key|passphrase=other5678',
+      r'/zhnwlcfg.cmd?curRadio=0  ^wlSsid$=New',
+    ]);
+    page.refuse = 'Not allowed';
+    expect(await driver.setWifiChannel(11), CommandResult.failed);
+    expect(driver.problem, 'Not allowed');
+  });
+
+  test('fiber levels from variables or from the written page', () {
+    expect(DzsZnidFtthDriver.fiberLevels({'rxLvl': '120', 'rxLvlDbm': '-19.5', 'txLvlDbm': '2.1'}, ''), (-19.5, 2.1));
+    expect(DzsZnidFtthDriver.fiberLevels({}, 'Rx Power Level: -21.30 dBm Tx Power Level: 2.5 dBm'), (-21.3, 2.5));
+    expect(DzsZnidFtthDriver.fiberLevels({'rxLvlDbm': ''}, 'nothing'), (null, null));
   });
 
   test('a login the page refused is not sent a second time', () async {

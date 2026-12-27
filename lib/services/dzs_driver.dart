@@ -146,10 +146,22 @@ class MacFilterPage {
 /// `tried` tells whether the login was really sent to the router.
 typedef BrowserLogin = ({bool ok, bool tried, String says});
 
+/// A field on a router page: [name] is a pattern for its name.
+typedef PageField = ({String name, String value, bool secret});
+typedef PageControl = ({String name, String type, String value, bool on});
+typedef RouterPage = ({Map<String, String> vars, String text, List<PageControl> controls});
+
 /// The router's own web page, used as the way in.
 abstract class RouterBrowser {
   Future<BrowserLogin> signIn(String base, String user, String password);
   Future<RouterHttpResponse> get(String path);
+
+  /// What a page shows after its own script has run.
+  Future<RouterPage> read(String path, {String? network});
+
+  /// Fills the page's form and saves it. Throws the router's own words when
+  /// it refuses.
+  Future<void> fill(String path, List<PageField> fields, {String? network});
   void close();
 }
 
@@ -453,6 +465,13 @@ class DzsZnidFtthDriver extends RouterDriver {
           if (RegExp(r'\bchecked\b', caseSensitive: false).hasMatch(m.group(0)!)) 'wl${m.group(1)}_${m.group(2)}',
       };
 
+  static Set<String> _guestsIn(RouterPage page) => {
+        for (final c in page.controls)
+          if (c.on)
+            if (RegExp(r'^wlEnbl_wl(\d)v(\d)$', caseSensitive: false).firstMatch(c.name) case final m?)
+              'wl${m.group(1)}_${m.group(2)}',
+      };
+
   Future<MacFilterPage> _filter(String network, [MacFilterPage? from]) async {
     from ??= MacFilterPage.parse(await _page('/wlmacflt.cmd?action=viewAll'));
     if (from?.network == network) return from!;
@@ -468,7 +487,9 @@ class DzsZnidFtthDriver extends RouterDriver {
     if (_guests == null) {
       final on = <String>{};
       for (final radio in [0, 1]) {
-        on.addAll(guestsOn(await _page('/zhnwlcfg.cmd?curRadio=$radio')));
+        final path = '/zhnwlcfg.cmd?curRadio=$radio';
+        final page = await _page(path);
+        on.addAll(_viaBrowser ? _guestsIn(await _browser!.read(path)) : guestsOn(page));
       }
       _guests = on;
     }
@@ -573,34 +594,98 @@ class DzsZnidFtthDriver extends RouterDriver {
 
   // ---- the rest ----
 
-  @override
-  Future<LineStats> fetchLineStats() async {
-    try {
-      final page = await _alone(() => _page('/stcFiberStatus.html'));
-      double? dbm(String name) => double.tryParse(
-          RegExp('\\b$name\\s*=\\s*["\']?\\s*(-?\\d+(?:\\.\\d+)?)').firstMatch(page)?.group(1) ?? '');
-      return LineStats(lineType: 'FTTH', opticalRxDbm: dbm('rxLvlDbm'), opticalTxDbm: dbm('txLvlDbm'));
-    } catch (_) {
-      return const LineStats(lineType: 'FTTH');
+  /// Light levels out of a page, by variable or by what is written on it.
+  static (double?, double?) fiberLevels(Map<String, String> vars, String text) {
+    double? sane(String? s) {
+      final v = double.tryParse(RegExp(r'-?\d+(?:\.\d+)?').firstMatch(s ?? '')?.group(0) ?? '');
+      return v != null && v > -45 && v < 12 && v != 0 ? v : null;
     }
+
+    double? pick(String side, String word) {
+      for (final e in vars.entries) {
+        if (RegExp('^$side\\w*dbm', caseSensitive: false).hasMatch(e.key)) {
+          final v = sane(e.value);
+          if (v != null) return v;
+        }
+      }
+      final m = RegExp('\\b(?:$side|$word)\\w*\\b[^\\d-]{0,80}(-?\\d+(?:\\.\\d+)?)\\s*\\(?\\s*dbm', caseSensitive: false)
+          .firstMatch(text);
+      return sane(m?.group(1));
+    }
+
+    return (pick('rx', 'receive'), pick('tx', 'transmit'));
+  }
+
+  static Map<String, String> _plainVars(String page) => {
+        for (final m in RegExp(r"""\bvar\s+(\w+)\s*=\s*['"]?([^'";\n]*)""").allMatches(page)) m.group(1)!: m.group(2)!,
+      };
+
+  @override
+  Future<LineStats> fetchLineStats() => _alone(() async {
+        double? rx, tx;
+        for (final path in ['/stcFiberStatus.html', '/zhngponstatus.html', '/zhnsfpstatus.html']) {
+          try {
+            final page = await _page(path);
+            final shown = _viaBrowser ? await _browser!.read(path) : null;
+            final (r, t) = fiberLevels(
+                {..._plainVars(page), ...?shown?.vars}, shown?.text ?? page.replaceAll(RegExp('<[^>]*>'), ' '));
+            rx ??= r;
+            tx ??= t;
+            if (rx != null) break;
+          } catch (_) {}
+        }
+        return LineStats(lineType: 'FTTH', opticalRxDbm: rx, opticalTxDbm: tx);
+      });
+
+  // ---- Wi-Fi ----
+
+  static String _wifiPage(int radio) => '/zhnwlcfg.cmd?curRadio=$radio';
+  static String _keyPage(int radio) => '/zhnwlsecurity.cmd?curRadio=$radio';
+  static String _radioPage(int radio) => '/zhnwladv.cmd?curRadio=$radio';
+  static const _guest = 'wl0_1';
+
+  Future<String?> _wifiKey(int radio, String network) async {
+    final page = await _page(_keyPage(radio));
+    var key = PageScript.variable(page, 'wpaPskKey');
+    final shown = PageScript.variable(page, 'ssidIdx');
+    // The page remembers which name was opened last.
+    if (_viaBrowser && shown != null && shown != network) {
+      key = (await _browser!.read(_keyPage(radio), network: network)).vars['wpaPskKey'];
+    }
+    return key == null || key.isEmpty ? null : key;
   }
 
   @override
   Future<WifiConfig> fetchWifiConfig() => _alone(() async {
         final names = <String>[], keys = <String?>[], pages = <String>[];
         for (final radio in [0, 1]) {
-          final page = await _page('/zhnwlcfg.cmd?curRadio=$radio');
+          final page = await _page(_wifiPage(radio));
           final name = PageScript.variable(page, 'ssid');
           if (name == null || name.isEmpty) break;
-          final key = PageScript.variable(await _page('/zhnwlsecurity.cmd?curRadio=$radio'), 'wpaPskKey');
           names.add(name);
-          keys.add(key == null || key.isEmpty ? null : key);
+          keys.add(await _wifiKey(radio, 'wl$radio'));
           pages.add(page);
         }
         if (names.isEmpty) return const WifiConfig(loadedFromRouter: false);
         bool on(int i) =>
             PageScript.variable(pages[i], 'enbl_radio') != '0' && PageScript.variable(pages[i], 'enbl') != '0';
         final has5 = names.length > 1;
+
+        String? guestName, guestKey;
+        var guestOn = false;
+        if (_viaBrowser) {
+          try {
+            final form = await _browser!.read(_wifiPage(0));
+            final name = form.controls
+                .where((c) => RegExp(r'^wl\w*ssid\w*_wl0v1$', caseSensitive: false).hasMatch(c.name))
+                .firstOrNull;
+            if (name != null) {
+              guestName = name.value;
+              guestOn = _guestsIn(form).contains(_guest);
+              if (guestOn) guestKey = await _wifiKey(0, _guest);
+            }
+          } catch (_) {}
+        }
         return WifiConfig(
           loadedFromRouter: true,
           ssid24: names[0],
@@ -610,16 +695,143 @@ class DzsZnidFtthDriver extends RouterDriver {
           ssid5: has5 ? names[1] : null,
           password5: has5 ? keys[1] : null,
           enabled5: has5 && on(1),
+          guestSsid: guestName,
+          guestPassword: guestKey,
+          guestEnabled: guestOn,
         );
       });
+
+  String _problem = '';
+  @override
+  String get problem => _problem;
+
+  /// Waits for Wi-Fi to come back after the router restarted it.
+  Future<String> _pageAgain(String path) async {
+    final end = DateTime.now().add(const Duration(seconds: 40));
+    while (true) {
+      try {
+        return await _page(path);
+      } catch (_) {
+        if (DateTime.now().isAfter(end)) rethrow;
+        _refusedAt = null;
+        await Future<void>.delayed(const Duration(seconds: 3));
+      }
+    }
+  }
+
+  Future<void> _fill(String path, List<PageField> fields, {String? network}) async {
+    await _pageAgain(path);
+    if (!_viaBrowser) throw StateError('router page not open');
+    await _browser!.fill(path, fields, network: network);
+  }
+
+  static PageField _set(String name, String value) => (name: name, value: value, secret: false);
+  static String _flag(bool on) => on ? '1' : '0';
+
+  static List<PageField> _keyFields(String key) =>
+      [(name: r'wpa_?psk|psk_?key|passphrase', value: key, secret: true)];
+
+  Future<bool> _saving(Future<void> Function() job) async {
+    _problem = '';
+    try {
+      await _alone(job);
+      return true;
+    } catch (e) {
+      _problem = '$e'.replaceFirst('Bad state: ', '');
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) => _saving(() async {
+        final guest = WifiBandChange.guest(current, next);
+        if (!guest.isEmpty) {
+          final names = [
+            if (guest.enabled == true) _set(r'^wlEnbl_wl0v1$', '1'),
+            if (guest.ssid != null) _set(r'^wl\w*ssid\w*_wl0v1$', guest.ssid!),
+            if (guest.enabled == false) _set(r'^wlEnbl_wl0v1$', '0'),
+          ];
+          Future<void> key() async {
+            final open = (await _browser!.read(_keyPage(0), network: _guest));
+            final mode = open.vars['mode'] ?? '';
+            await _fill(_keyPage(0), [
+              // A guest network must never be left without a password.
+              if (!mode.contains('psk')) _set(r'^wlAuthMode$', 'psk2'),
+              ..._keyFields(guest.password!),
+            ], network: _guest);
+          }
+
+          await _pageAgain(_wifiPage(0));
+          if (!_viaBrowser) throw StateError('router page not open');
+          var keyed = guest.password == null;
+          if (!keyed) {
+            try {
+              await key();
+              keyed = true;
+            } catch (_) {
+              // Some firmware only shows the network once it is on.
+              if (guest.enabled != true) rethrow;
+            }
+          }
+          if (names.isNotEmpty) await _fill(_wifiPage(0), names);
+          if (!keyed) {
+            try {
+              await _pageAgain(_wifiPage(0));
+              await key();
+            } catch (_) {
+              await _fill(_wifiPage(0), [_set(r'^wlEnbl_wl0v1$', '0')]);
+              rethrow;
+            }
+          }
+          _guests = null;
+        }
+        for (final (radio, c) in [
+          (1, WifiBandChange.band5(current, next)),
+          (0, WifiBandChange.band24(current, next)),
+        ]) {
+          final names = [
+            if (c.enabled == true) ...[_set(r'^wlEnbl_radio$', '1'), _set(r'^wlEnbl_0$', '1')],
+            if (c.ssid != null) _set(r'^wlSsid$', c.ssid!),
+            if (c.hidden != null) _set(r'^wlHide$', _flag(c.hidden!)),
+            if (c.enabled == false) _set(r'^wlEnbl_radio$', '0'),
+          ];
+          if (names.isNotEmpty) await _fill(_wifiPage(radio), names);
+          if (c.password != null) await _fill(_keyPage(radio), _keyFields(c.password!), network: 'wl$radio');
+        }
+        // Everything is sent; give Wi-Fi time to return so it can be checked.
+        try {
+          await _pageAgain(_wifiPage(0));
+        } catch (_) {}
+      });
+
+  @override
+  Future<CommandResult> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+    final path = _radioPage(is5Ghz ? 1 : 0);
+    if (!await _saving(() => _fill(path, [_set(r'^wlChannel$', '$channel')]))) return CommandResult.failed;
+    try {
+      return await _alone(() async {
+        for (var tries = 0; tries < 6; tries++) {
+          final page = await _pageAgain(path);
+          for (final name in ['channel', 'wlCurrentChannel']) {
+            final shown = RegExp(r'^\d+').firstMatch(PageScript.variable(page, name) ?? '')?.group(0);
+            if (shown == '$channel') return CommandResult.confirmed;
+          }
+          await Future<void>.delayed(settle);
+        }
+        _problem = 'the router stayed on its old channel';
+        return CommandResult.failed;
+      });
+    } catch (_) {
+      return CommandResult.sent;
+    }
+  }
+
+  /// How long the router gets to show a new setting before it is read again.
+  static Duration settle = const Duration(seconds: 2);
 
   @override
   Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async =>
       CommandResult.unsupported;
-
-  /// The save code of these pages is not known yet, so nothing is guessed.
-  @override
-  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async => false;
 
   @override
   Future<bool> reboot() async {
