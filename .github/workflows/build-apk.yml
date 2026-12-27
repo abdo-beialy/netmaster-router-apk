@@ -1,0 +1,65 @@
+name: Build & Publish NetMaster APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run unit tests
+        run: flutter test
+
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Prepare APK filename
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/NetMaster-latest.apk
+
+      - name: Upload APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetMaster-APK
+          path: dist/NetMaster-latest.apk
+
+      - name: Publish / Update Latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          COMMIT_SHORT=$(git rev-parse --short HEAD)
+          DATE_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
+          NOTES="Automatic release build from commit \`$COMMIT_SHORT\` ($DATE_UTC). Download **NetMaster-latest.apk** directly to your Android phone."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/NetMaster-latest.apk --clobber
+            gh release edit latest --title "NetMaster Latest APK ($COMMIT_SHORT)" --notes "$NOTES"
+          else
+            gh release create latest dist/NetMaster-latest.apk \
+              --title "NetMaster Latest APK ($COMMIT_SHORT)" \
+              --notes "$NOTES"
+          fi
