@@ -181,8 +181,8 @@ void main() {
   });
 
   test('Update fallback version matches pubspec release (no update loop)', () {
-    expect(AppUpdateService.currentVersion, '1.0.9');
-    expect(AppUpdateService.isNewerVersion('1.0.9', AppUpdateService.currentVersion), isFalse);
+    expect(AppUpdateService.currentVersion, '1.1.0');
+    expect(AppUpdateService.isNewerVersion('1.1.0', AppUpdateService.currentVersion), isFalse);
   });
 
   test('DZS wifi parser reads Broadcom JS vars and JSON', () {
@@ -207,8 +207,8 @@ void main() {
   });
 
   test('Device naming Arabic fallback, never Connected Device', () {
-    expect(DeviceNaming.arabicLabel('Samsung', DeviceCategory.tv), 'تلفزيون Samsung');
-    expect(DeviceNaming.arabicLabel('Unknown Device', DeviceCategory.unknown), 'جهاز');
+    expect(DeviceNaming.fallbackLabel('Samsung', DeviceCategory.tv, arabic: true), 'تلفزيون Samsung');
+    expect(DeviceNaming.fallbackLabel('', DeviceCategory.unknown, arabic: true), 'جهاز');
     expect(DeviceNaming.isUsableName('Connected Device', '192.168.100.4'), isFalse);
     expect(DeviceNaming.cleanName('LivingRoomTV.local'), 'LivingRoomTV');
   });

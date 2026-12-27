@@ -1,55 +1,99 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
+import 'package:network_info_plus/network_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/router_models.dart';
 import 'device_naming.dart';
+import 'oui_lookup.dart';
 import 'router_driver.dart';
+import 'speed_test.dart';
 
 class SpeedTestResult {
   final int? pingMs;
+  final int? jitterMs;
   final double? downloadMbps;
   final double? uploadMbps;
-  final bool failed;
   final DateTime timestamp;
 
-  const SpeedTestResult({
-    this.pingMs,
-    this.downloadMbps,
-    this.uploadMbps,
-    this.failed = false,
-    required this.timestamp,
-  });
+  const SpeedTestResult({this.pingMs, this.jitterMs, this.downloadMbps, this.uploadMbps, required this.timestamp});
+
+  Map<String, dynamic> toJson() => {
+        'ping': pingMs,
+        'jitter': jitterMs,
+        'down': downloadMbps,
+        'up': uploadMbps,
+        'at': timestamp.toIso8601String(),
+      };
+
+  factory SpeedTestResult.fromJson(Map<String, dynamic> j) => SpeedTestResult(
+        pingMs: j['ping'] as int?,
+        jitterMs: j['jitter'] as int?,
+        downloadMbps: (j['down'] as num?)?.toDouble(),
+        uploadMbps: (j['up'] as num?)?.toDouble(),
+        timestamp: DateTime.tryParse('${j['at']}') ?? DateTime.now(),
+      );
 }
+
+/// How far the app got with the active router.
+enum RouterLink {
+  connecting,
+
+  /// Logged in: everything the router supports can be controlled.
+  full,
+
+  /// The router answers but the login is not confirmed.
+  limited,
+  offline,
+}
+
+/// Result of saving Wi-Fi settings, after reading them back.
+enum WifiSaveOutcome { confirmed, unconfirmed, failed }
 
 class AppState extends ChangeNotifier {
   static const _kProfilesKey = 'nm_router_profiles_v2';
   static const _kActiveProfileIdKey = 'nm_active_profile_id_v2';
   static const _kIsArabicKey = 'nm_is_arabic_v2';
   static const _kCustomNamesKey = 'nm_custom_names_v2';
+  static const _kCustomKindsKey = 'nm_custom_kinds_v1';
   static const _kTrustedMacsKey = 'nm_trusted_macs_v2';
   static const _kSchedulesKey = 'nm_schedules_v2';
+  static const _kThemeKey = 'nm_theme_v1';
+  static const _kSpeedKey = 'nm_last_speed_v1';
   static const _kPwdPrefix = 'nm_router_pwd_';
+  // Per router (suffix = profile id).
+  static const _kBlocksPrefix = 'nm_blocks_v1_';
+  static const _kLimitsPrefix = 'nm_limits_v1_';
+  static const _kDevicesPrefix = 'nm_devices_v1_';
+  static const _kBaselinePrefix = 'nm_baseline_v1_';
 
   final FlutterSecureStorage _secureStorage;
+  final RouterDriver Function(RouterProfile) _createDriver;
 
-  AppState({FlutterSecureStorage? secureStorage})
-      : _secureStorage = secureStorage ?? const FlutterSecureStorage();
+  AppState({FlutterSecureStorage? secureStorage, RouterDriver Function(RouterProfile)? createDriver})
+      : _secureStorage = secureStorage ?? const FlutterSecureStorage(),
+        _createDriver = createDriver ?? RouterDriverFactory.create;
 
+  bool _ready = false;
+  bool _disposed = false;
   bool _isArabic = true;
-  bool _isLoading = false;
-  bool _isConnected = false;
+  ThemeMode _themeMode = ThemeMode.system;
+  bool _isRefreshing = false;
+  RouterLink _link = RouterLink.offline;
   String _connectionMessage = '';
+  String? _myIp;
 
   List<RouterProfile> _profiles = [];
   String? _activeProfileId;
   RouterDriver? _driver;
+
+  /// Bumped on every router switch so late answers from the previous router
+  /// are dropped.
+  int _generation = 0;
 
   List<ConnectedDevice> _devices = [];
   LineStats _lineStats = const LineStats(lineType: 'LAN');
@@ -58,28 +102,39 @@ class AppState extends ChangeNotifier {
   List<RouterSms> _smsList = [];
 
   Map<String, String> _customNames = {};
+  Map<String, String> _customKinds = {};
   Set<String> _trustedMacs = {};
   Map<String, Map<String, dynamic>> _schedules = {};
-  Timer? _scheduleTimer;
-  final Set<String> _scheduleBlockedMacs = {};
 
-  bool _isRunningSpeedTest = false;
+  /// Devices this app blocked: MAC -> device snapshot + 'by' (user|schedule).
+  /// Kept so a blocked device can still be found and released after it drops
+  /// off the network, and after the app restarts.
+  Map<String, Map<String, dynamic>> _blocks = {};
+  Map<String, List<int>> _limits = {};
+  Timer? _scheduleTimer;
+  bool _enforcing = false;
+
+  SpeedProgress _speed = const SpeedProgress();
+  StreamSubscription<SpeedProgress>? _speedSub;
   SpeedTestResult? _lastSpeedTest;
 
+  /// False until saved settings are read (a few milliseconds at launch).
+  bool get isReady => _ready;
   bool get isArabic => _isArabic;
-  bool get isLoading => _isLoading;
+  ThemeMode get themeMode => _themeMode;
+  bool get isRefreshing => _isRefreshing;
   bool get isLoadingWifi => _isLoadingWifi;
-  bool get isConnected => _isConnected;
+  RouterLink get link => _link;
   String get connectionMessage => _connectionMessage;
+  String? get myIp => _myIp;
   AppStrings get s => AppStrings(_isArabic);
+  String t(String ar, String en) => _isArabic ? ar : en;
 
   bool get hasProfiles => _profiles.isNotEmpty;
   List<RouterProfile> get profiles => List.unmodifiable(_profiles);
   RouterProfile? get activeProfile {
     if (_profiles.isEmpty) return null;
-    if (_activeProfileId == null) return _profiles.first;
-    final idx = _profiles.indexWhere((p) => p.id == _activeProfileId);
-    return idx >= 0 ? _profiles[idx] : _profiles.first;
+    return _profiles.where((p) => p.id == _activeProfileId).firstOrNull ?? _profiles.first;
   }
 
   RouterCapabilities get capabilities => activeProfile?.type.capabilities ?? RouterType.genericLan.capabilities;
@@ -88,62 +143,107 @@ class AppState extends ChangeNotifier {
   List<ConnectedDevice> get unknownDevices => _devices.where((d) => !d.isTrusted && !d.isBlocked).toList();
   int get onlineCount => _devices.where((d) => d.isOnline && !d.isBlocked).length;
   int get blockedCount => _devices.where((d) => d.isBlocked).length;
+  ConnectedDevice? deviceByMac(String mac) => _devices.where((d) => d.mac == mac).firstOrNull;
+  String nameOf(ConnectedDevice d) => DeviceNaming.nameOf(d, arabic: _isArabic);
+  bool isMyPhone(ConnectedDevice d) => _myIp != null && d.ip == _myIp;
 
   LineStats get lineStats => _lineStats;
   WifiConfig get wifiConfig => _wifiConfig;
   List<RouterSms> get smsList => List.unmodifiable(_smsList);
-
-  bool get isRunningSpeedTest => _isRunningSpeedTest;
+  SpeedProgress get speed => _speed;
   SpeedTestResult? get lastSpeedTest => _lastSpeedTest;
 
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  static Map<String, dynamic> _readMap(SharedPreferences prefs, String key) {
+    try {
+      final raw = prefs.getString(key);
+      return raw == null ? {} : Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Reads saved settings only. The router is contacted afterwards, in the
+  /// background, so the first screen never waits for the network.
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     _isArabic = prefs.getBool(_kIsArabicKey) ?? true;
+    _themeMode = ThemeMode.values.asNameMap()[prefs.getString(_kThemeKey)] ?? ThemeMode.system;
+    _customNames = _readMap(prefs, _kCustomNamesKey).map((k, v) => MapEntry(k, '$v'));
+    _customKinds = _readMap(prefs, _kCustomKindsKey).map((k, v) => MapEntry(k, '$v'));
+    _trustedMacs = (prefs.getStringList(_kTrustedMacsKey) ?? const []).toSet();
+    _schedules = _readMap(prefs, _kSchedulesKey).map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
+    final speed = _readMap(prefs, _kSpeedKey);
+    if (speed.isNotEmpty) _lastSpeedTest = SpeedTestResult.fromJson(speed);
 
-    final namesRaw = prefs.getString(_kCustomNamesKey);
-    if (namesRaw != null) {
-      _customNames = Map<String, String>.from(jsonDecode(namesRaw) as Map);
-    }
-
-    final trustedRaw = prefs.getStringList(_kTrustedMacsKey);
-    if (trustedRaw != null) {
-      _trustedMacs = trustedRaw.toSet();
-    }
-
-    final schedRaw = prefs.getString(_kSchedulesKey);
-    if (schedRaw != null) {
-      final decoded = jsonDecode(schedRaw) as Map<String, dynamic>;
-      _schedules = decoded.map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
-    }
-
-    _scheduleTimer?.cancel();
-    _scheduleTimer = Timer.periodic(const Duration(minutes: 1), (_) => enforceSchedules());
     final profilesRaw = prefs.getString(_kProfilesKey);
     if (profilesRaw != null) {
-      final list = jsonDecode(profilesRaw) as List;
-      final loaded = <RouterProfile>[];
-      for (final item in list) {
-        final map = Map<String, dynamic>.from(item as Map);
-        final id = map['id'] as String? ?? '';
+      final maps = (jsonDecode(profilesRaw) as List).map((e) => Map<String, dynamic>.from(e as Map));
+      _profiles = await Future.wait(maps.map((map) async {
         String pwd = '';
         try {
-          pwd = await _secureStorage.read(key: '$_kPwdPrefix$id') ?? '';
+          pwd = await _secureStorage
+                  .read(key: '$_kPwdPrefix${map['id']}')
+                  .timeout(const Duration(seconds: 3)) ??
+              '';
         } catch (_) {}
-        loaded.add(RouterProfile.fromJson(map, password: pwd));
-      }
-      _profiles = loaded;
+        return RouterProfile.fromJson(map, password: pwd);
+      }));
     }
+    _activeProfileId = prefs.getString(_kActiveProfileIdKey);
+    if (activeProfile != null) {
+      _loadSession(prefs, activeProfile!.id);
+      _link = RouterLink.connecting;
+    }
+    _scheduleTimer?.cancel();
+    _scheduleTimer = Timer.periodic(const Duration(minutes: 1), (_) => enforceSchedules());
+    _ready = true;
+    notifyListeners();
+    unawaited(OuiLookup.load());
+    if (activeProfile != null) unawaited(connectActiveProfile());
+  }
 
-    // Start empty if no real router has been added yet (no automatic demo routers).
-    if (_profiles.isNotEmpty) {
-      _activeProfileId = prefs.getString(_kActiveProfileIdKey) ?? _profiles.first.id;
-      if (!_profiles.any((p) => p.id == _activeProfileId)) {
-        _activeProfileId = _profiles.first.id;
-      }
-      await connectActiveProfile();
-    } else {
-      notifyListeners();
-    }
+  void _clearSession() {
+    _devices = [];
+    _blocks = {};
+    _limits = {};
+    _lineStats = LineStats(lineType: activeProfile?.type.lineType ?? 'LAN');
+    _wifiConfig = const WifiConfig(loadedFromRouter: false);
+    _smsList = [];
+  }
+
+  /// Shows what was known last time right away; everything is marked offline
+  /// until the router confirms it.
+  void _loadSession(SharedPreferences prefs, String id) {
+    _clearSession();
+    _blocks = _readMap(prefs, '$_kBlocksPrefix$id').map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
+    _limits = _readMap(prefs, '$_kLimitsPrefix$id').map((k, v) => MapEntry(k, List<int>.from(v as List)));
+    _devices = _readMap(prefs, '$_kDevicesPrefix$id')
+        .entries
+        .map((e) => _decorate(_deviceFromJson(e.key, Map<String, dynamic>.from(e.value as Map)), null))
+        .toList();
+  }
+
+  static Map<String, dynamic> _deviceToJson(ConnectedDevice d) =>
+      {'ip': d.ip, 'host': d.hostname, 'vendor': d.vendor, 'kind': d.category.name, 'link': d.connectionType};
+
+  static ConnectedDevice _deviceFromJson(String mac, Map<String, dynamic> j) => ConnectedDevice(
+        mac: mac,
+        ip: '${j['ip'] ?? ''}',
+        hostname: '${j['host'] ?? ''}',
+        vendor: '${j['vendor'] ?? ''}',
+        category: DeviceCategory.values.asNameMap()['${j['kind']}'] ?? DeviceCategory.unknown,
+        connectionType: '${j['link'] ?? ''}',
+        isOnline: false,
+      );
+
+  Future<void> _save(String key, Object value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, jsonEncode(value));
   }
 
   /// Explicitly opt-in to Demo Mode when the user clicks the Demo button.
@@ -170,15 +270,23 @@ class AppState extends ChangeNotifier {
 
   Future<void> toggleLanguage() async {
     _isArabic = !_isArabic;
+    notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kIsArabicKey, _isArabic);
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _themeMode = mode;
     notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kThemeKey, mode.name);
   }
 
   Future<void> selectProfile(String profileId) async {
     _activeProfileId = profileId;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kActiveProfileIdKey, profileId);
+    _loadSession(prefs, profileId);
     await connectActiveProfile();
   }
 
@@ -212,16 +320,18 @@ class AppState extends ChangeNotifier {
       await _secureStorage.delete(key: '$_kPwdPrefix$id');
     } catch (_) {}
     await _persistProfiles();
+    final prefs = await SharedPreferences.getInstance();
+    for (final k in [_kBlocksPrefix, _kLimitsPrefix, _kDevicesPrefix, _kBaselinePrefix]) {
+      await prefs.remove('$k$id');
+    }
 
     if (_profiles.isEmpty) {
       _activeProfileId = null;
+      _generation++;
       _driver?.dispose();
       _driver = null;
-      _isConnected = false;
-      _devices = [];
-      _lineStats = const LineStats(lineType: 'LAN');
-      _wifiConfig = const WifiConfig(loadedFromRouter: false);
-      _smsList = [];
+      _clearSession();
+      _link = RouterLink.offline;
       notifyListeners();
     } else if (_activeProfileId == id) {
       await selectProfile(_profiles.first.id);
@@ -239,141 +349,235 @@ class AppState extends ChangeNotifier {
   Future<void> connectActiveProfile() async {
     final profile = activeProfile;
     if (profile == null) return;
-
-    _isLoading = true;
+    final gen = ++_generation;
+    _link = RouterLink.connecting;
+    _isRefreshing = false;
     notifyListeners();
 
     _driver?.dispose();
-    _driver = RouterDriverFactory.create(profile);
-
-    final auth = await _driver!.connect();
-    _isConnected = auth.success;
+    final driver = _driver = _createDriver(profile);
+    DriverAuthResult auth;
+    try {
+      auth = await driver.connect();
+    } catch (e) {
+      auth = DriverAuthResult(success: false, message: '$e');
+    }
+    if (gen != _generation) return;
+    _link = !auth.success ? RouterLink.offline : (auth.limited ? RouterLink.limited : RouterLink.full);
     _connectionMessage = auth.message;
-
+    notifyListeners();
     await refreshAll();
-    _isLoading = false;
+  }
+
+  /// Pull to refresh. Reconnects first when the last attempt failed.
+  Future<void> reload() => _link == RouterLink.offline ? connectActiveProfile() : refreshAll();
+
+  /// Each part shows up as soon as it is ready instead of waiting for all.
+  Future<void> refreshAll() async {
+    final driver = _driver;
+    if (driver == null || _isRefreshing) return;
+    final gen = _generation;
+    _isRefreshing = true;
+    notifyListeners();
+    try {
+      _myIp = await NetworkInfo().getWifiIP().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    await Future.wait([
+      _refreshDevices(driver, gen),
+      _guard(gen, driver.fetchLineStats, (v) => _lineStats = v),
+      refreshWifiConfig(),
+      if (capabilities.supportsSms) _guard(gen, driver.fetchSms, (v) => _smsList = v),
+    ]);
+    if (gen != _generation) return;
+    _isRefreshing = false;
     notifyListeners();
   }
 
-  Future<void> refreshAll() async {
-    if (_driver == null) return;
+  Future<void> _guard<T>(int gen, Future<T> Function() load, void Function(T) apply) async {
     try {
-      final rawDevices = await _driver!.fetchDevices();
-      final enriched = await Future.wait(rawDevices.map(DeviceNaming.enrich));
-      _devices = enriched.map(_applyLocalMetadata).toList();
-      await enforceSchedules();
-      _lineStats = await _driver!.fetchLineStats();
-      await refreshWifiConfig();
-      if (capabilities.supportsSms) {
-        _smsList = await _driver!.fetchSms();
-      } else {
-        _smsList = [];
-      }
+      final v = await load();
+      if (gen != _generation) return;
+      apply(v);
+      notifyListeners();
     } catch (_) {}
+  }
+
+  Future<void> _refreshDevices(RouterDriver driver, int gen) async {
+    try {
+      final (raw, blocked) = await (driver.fetchDevices(), driver.fetchBlockedMacs()).wait;
+      if (gen != _generation) return;
+      final id = activeProfile!.id;
+      final prefs = await SharedPreferences.getInstance();
+
+      if (blocked != null) {
+        // The router's own list is the truth; forget anything released elsewhere.
+        _blocks.removeWhere((mac, _) => !blocked.contains(mac));
+        await _save('$_kBlocksPrefix$id', _blocks);
+      }
+      // Devices present the first time a router is opened are taken as known;
+      // whoever appears later is flagged as new.
+      if (raw.isNotEmpty && !(prefs.getBool('$_kBaselinePrefix$id') ?? false)) {
+        _trustedMacs.addAll(raw.where((d) => d.hasRealMac && d.isTrusted).map((d) => d.mac));
+        await prefs.setStringList(_kTrustedMacsKey, _trustedMacs.toList());
+        await prefs.setBool('$_kBaselinePrefix$id', true);
+      }
+      if (gen != _generation) return;
+
+      // Keep names already discovered while the new lookup runs.
+      final before = {for (final d in _devices) d.mac: d};
+      _devices = _merge(
+          raw.map((d) {
+            final old = before[d.mac];
+            if (old == null || DeviceNaming.isUsableName(d.hostname, d.ip)) return d;
+            return d.copyWith(hostname: old.hostname, vendor: old.vendor, category: old.category);
+          }).toList(),
+          blocked);
+      notifyListeners();
+
+      final upnp = driver is DemoRouterDriver ? const <String, UpnpIdentity>{} : await UpnpIdentity.discover();
+      final named = driver is DemoRouterDriver
+          ? raw
+          : await Future.wait(_devices.map((d) => DeviceNaming.enrich(d, upnp: upnp[d.ip])));
+      if (gen != _generation) return;
+      final now = {for (final d in _devices) d.mac: d};
+      // Blocks or limits may have changed while names were being looked up.
+      _devices = [
+        for (final d in named)
+          if (now[d.mac] case final cur?) cur.copyWith(hostname: d.hostname, vendor: d.vendor, category: _kindFor(d)),
+        for (final d in _devices)
+          if (!named.any((n) => n.mac == d.mac)) d,
+      ];
+      notifyListeners();
+      await _save('$_kDevicesPrefix$id',
+          {for (final d in _devices.where((d) => d.hasRealMac)) d.mac: _deviceToJson(d)});
+      await enforceSchedules();
+    } catch (_) {}
+  }
+
+  List<ConnectedDevice> _merge(List<ConnectedDevice> raw, Set<String>? blocked) {
+    final seen = raw.map((d) => d.mac).toSet();
+    return [
+      ...raw.map((d) => _decorate(d, blocked)),
+      // Blocked devices usually vanish from the router's client list.
+      for (final e in _blocks.entries)
+        if (!seen.contains(e.key)) _decorate(_deviceFromJson(e.key, e.value), blocked),
+      for (final mac in blocked ?? const <String>{})
+        if (!seen.contains(mac) && !_blocks.containsKey(mac))
+          _decorate(_deviceFromJson(mac, {'vendor': OuiLookup.lookupVendor(mac)}), blocked),
+    ];
+  }
+
+  DeviceCategory _kindFor(ConnectedDevice d) =>
+      DeviceCategory.values.asNameMap()[_customKinds[d.mac]] ?? d.category;
+
+  /// Adds what only this app knows: names, kind, block, limits, schedule.
+  ConnectedDevice _decorate(ConnectedDevice d, Set<String>? blocked) {
+    final sched = _schedules[d.mac];
+    final limits = _limits[d.mac];
+    return d.copyWith(
+      customName: _customNames[d.mac] ?? d.customName,
+      category: _kindFor(d),
+      isTrusted: !d.hasRealMac || _trustedMacs.contains(d.mac) || _blocks.containsKey(d.mac),
+      isBlocked: blocked?.contains(d.mac) ?? _blocks.containsKey(d.mac),
+      downloadLimitMbps: limits?[0],
+      uploadLimitMbps: limits?[1],
+      scheduleEnabled: sched?['enabled'] as bool?,
+      scheduleStart: sched?['start'] as String?,
+      scheduleEnd: sched?['end'] as String?,
+      scheduleDays: (sched?['days'] as List?)?.map((e) => (e as num).toInt()).toList(),
+    );
+  }
+
+  void _replace(String mac, ConnectedDevice Function(ConnectedDevice) change) {
+    _devices = [for (final d in _devices) d.mac == mac ? change(d) : d];
     notifyListeners();
   }
 
   Future<void> refreshWifiConfig() async {
-    if (_driver == null) return;
+    final driver = _driver;
+    if (driver == null) return;
+    final gen = _generation;
     _isLoadingWifi = true;
     notifyListeners();
+    WifiConfig? next;
     try {
-      _wifiConfig = await _driver!.fetchWifiConfig();
-    } catch (_) {
-      _wifiConfig = const WifiConfig(loadedFromRouter: false);
-    }
+      next = await driver.fetchWifiConfig();
+    } catch (_) {}
+    if (gen != _generation) return;
+    _wifiConfig = next ?? const WifiConfig(loadedFromRouter: false);
     _isLoadingWifi = false;
     notifyListeners();
   }
 
-  ConnectedDevice _applyLocalMetadata(ConnectedDevice d) {
-    final savedName = _customNames[d.mac];
-    final sched = _schedules[d.mac];
-    final isTrusted = _trustedMacs.contains(d.mac) ? true : d.isTrusted;
-    return d.copyWith(
-      customName: savedName ?? d.customName,
-      isTrusted: isTrusted,
-      scheduleEnabled: sched != null ? (sched['enabled'] as bool? ?? d.scheduleEnabled) : d.scheduleEnabled,
-      scheduleStart: sched != null ? (sched['start'] as String? ?? d.scheduleStart) : d.scheduleStart,
-      scheduleEnd: sched != null ? (sched['end'] as String? ?? d.scheduleEnd) : d.scheduleEnd,
-      scheduleDays: sched != null
-          ? ((sched['days'] as List?)?.map((e) => (e as num).toInt()).toList() ?? d.scheduleDays)
-          : d.scheduleDays,
-    );
-  }
-
-  Future<bool> toggleBlockDevice(ConnectedDevice device) async {
-    final nextBlocked = !device.isBlocked;
-    final ok = await (_driver?.setDeviceBlocked(device.mac, nextBlocked) ?? Future.value(false));
-    if (ok) {
-      _devices = _devices
-          .map((d) => d.mac == device.mac ? d.copyWith(isBlocked: nextBlocked) : d)
-          .toList();
-      notifyListeners();
-      return true;
-    }
-    return false;
-  }
-
-  Future<bool> updateDeviceControl({
-    required ConnectedDevice device,
-    required String customName,
-    required bool isTrusted,
-    required int downloadLimitMbps,
-    required int uploadLimitMbps,
-    required bool scheduleEnabled,
-    required String scheduleStart,
-    required String scheduleEnd,
-    List<int> scheduleDays = const [],
-  }) async {
-    final prefs = await SharedPreferences.getInstance();
-
-    if (customName.trim().isNotEmpty) {
-      _customNames[device.mac] = customName.trim();
+  Future<CommandResult> setBlocked(ConnectedDevice device, bool block, {String by = 'user'}) async {
+    final driver = _driver;
+    if (driver == null || !device.hasRealMac) return CommandResult.failed;
+    final gen = _generation;
+    final id = activeProfile!.id;
+    final result = await driver.setDeviceBlocked(device.mac, block);
+    if (!result.accepted || gen != _generation) return result;
+    if (block) {
+      _blocks[device.mac] = {..._deviceToJson(device), 'by': by};
     } else {
+      _blocks.remove(device.mac);
+    }
+    await _save('$_kBlocksPrefix$id', _blocks);
+    _replace(device.mac, (d) => d.copyWith(isBlocked: block));
+    return result;
+  }
+
+  Future<CommandResult> setSpeedLimit(ConnectedDevice device, int downMbps, int upMbps) async {
+    final driver = _driver;
+    if (driver == null) return CommandResult.failed;
+    final gen = _generation;
+    final id = activeProfile!.id;
+    final result = await driver.setDeviceSpeedLimit(device.mac, device.ip, downMbps, upMbps);
+    if (!result.accepted || gen != _generation) return result;
+    if (downMbps == 0 && upMbps == 0) {
+      _limits.remove(device.mac);
+    } else {
+      _limits[device.mac] = [downMbps, upMbps];
+    }
+    await _save('$_kLimitsPrefix$id', _limits);
+    _replace(device.mac, (d) => d.copyWith(downloadLimitMbps: downMbps, uploadLimitMbps: upMbps));
+    return result;
+  }
+
+  Future<void> saveIdentity(ConnectedDevice device, {required String name, required DeviceCategory kind}) async {
+    final clean = name.trim();
+    if (clean.isEmpty || clean == nameOf(device.copyWith(customName: ''))) {
       _customNames.remove(device.mac);
-    }
-    await prefs.setString(_kCustomNamesKey, jsonEncode(_customNames));
-
-    if (isTrusted) {
-      _trustedMacs.add(device.mac);
     } else {
-      _trustedMacs.remove(device.mac);
+      _customNames[device.mac] = clean;
     }
-    await prefs.setStringList(_kTrustedMacsKey, _trustedMacs.toList());
-
-    _schedules[device.mac] = {
-      'enabled': scheduleEnabled,
-      'start': scheduleStart,
-      'end': scheduleEnd,
-      'days': scheduleDays,
-    };
-    await prefs.setString(_kSchedulesKey, jsonEncode(_schedules));
-
-    var qosApplied = true;
-    if (downloadLimitMbps != device.downloadLimitMbps || uploadLimitMbps != device.uploadLimitMbps) {
-      qosApplied = await (_driver?.setDeviceSpeedLimit(device.mac, device.ip, downloadLimitMbps, uploadLimitMbps) ??
-          Future.value(false));
-    }
-
-    _devices = _devices
-        .map((d) => d.mac == device.mac
-            ? d.copyWith(
-                customName: customName.trim().isEmpty ? null : customName.trim(),
-                isTrusted: isTrusted,
-                downloadLimitMbps: qosApplied ? downloadLimitMbps : d.downloadLimitMbps,
-                uploadLimitMbps: qosApplied ? uploadLimitMbps : d.uploadLimitMbps,
-                scheduleEnabled: scheduleEnabled,
-                scheduleStart: scheduleStart,
-                scheduleEnd: scheduleEnd,
-                scheduleDays: scheduleDays,
-              )
-            : d)
-        .toList();
-    notifyListeners();
-    return qosApplied;
+    _customKinds[device.mac] = kind.name;
+    _replace(device.mac, (d) => d.copyWith(customName: _customNames[device.mac] ?? '', category: kind));
+    await _save(_kCustomNamesKey, _customNames);
+    await _save(_kCustomKindsKey, _customKinds);
+    await trustDevice(device);
   }
 
+  Future<void> trustDevice(ConnectedDevice device) async {
+    _trustedMacs.add(device.mac);
+    _replace(device.mac, (d) => d.copyWith(isTrusted: true));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_kTrustedMacsKey, _trustedMacs.toList());
+  }
+
+  Future<void> saveSchedule(
+    ConnectedDevice device, {
+    required bool enabled,
+    required String start,
+    required String end,
+    required List<int> days,
+  }) async {
+    _schedules[device.mac] = {'enabled': enabled, 'start': start, 'end': end, 'days': days};
+    _replace(
+        device.mac,
+        (d) => d.copyWith(scheduleEnabled: enabled, scheduleStart: start, scheduleEnd: end, scheduleDays: days));
+    await _save(_kSchedulesKey, _schedules);
+    await enforceSchedules();
+  }
 
   /// Parental schedule: is [now] inside the device's cut-off window?
   static bool isInScheduleWindow({
@@ -399,102 +603,95 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  /// App-side enforcement: while the app runs (and on every refresh) it
-  /// blocks/unblocks scheduled devices through the router MAC filter.
-  /// Honest limit: if the app is killed, the last state stays until reopened.
-  Future<void> enforceSchedules() async {
-    if (_driver == null || _devices.isEmpty) return;
-    final now = DateTime.now();
-    var changed = false;
-    for (final d in _devices) {
-      final inWindow = isInScheduleWindow(
-        enabled: d.scheduleEnabled, start: d.scheduleStart,
-        end: d.scheduleEnd, days: d.scheduleDays, now: now);
-      if (inWindow && !d.isBlocked) {
-        if (await _driver!.setDeviceBlocked(d.mac, true)) {
-          _scheduleBlockedMacs.add(d.mac);
-          changed = true;
-        }
-      } else if (!inWindow && d.isBlocked && _scheduleBlockedMacs.contains(d.mac)) {
-        if (await _driver!.setDeviceBlocked(d.mac, false)) {
-          _scheduleBlockedMacs.remove(d.mac);
-          changed = true;
-        }
-      }
-    }
-    if (changed) {
-      _devices = _devices
-          .map((d) => d.copyWith(isBlocked: _scheduleBlockedMacs.contains(d.mac) ? true : d.isBlocked))
-          .toList();
-      notifyListeners();
-    }
-  }
-
-  Future<bool> saveWifiConfig(WifiConfig config) async {
-    final ok = await (_driver?.updateWifiConfig(config) ?? Future.value(false));
-    if (ok) {
-      _wifiConfig = config.copyWith(loadedFromRouter: true);
-      notifyListeners();
-      return true;
-    }
-    return false;
-  }
-
-  Future<bool> changeWifiChannel(int channel, {bool is5Ghz = false}) async {
-    return await (_driver?.setWifiChannel(channel, is5Ghz: is5Ghz) ?? Future.value(false));
-  }
-
-  Future<bool> rebootRouter() async {
-    return await (_driver?.reboot() ?? Future.value(false));
-  }
-
-  /// Real network ping + download test; NEVER fabricates fallback numbers if offline.
-  Future<void> runSpeedAndPingTest() async {
-    if (_isRunningSpeedTest) return;
-    _isRunningSpeedTest = true;
-    notifyListeners();
-
-    int? pingMs;
-    double? downMbps;
-    double? upMbps;
-    bool failed = false;
-
+  /// App-side enforcement: while the app runs it blocks/releases scheduled
+  /// devices through the router. Who was blocked by a schedule is saved, so a
+  /// device is released on the next launch even if the app was closed.
+  Future<void> enforceSchedules({DateTime? at}) async {
+    if (_enforcing || _driver == null || _link == RouterLink.connecting) return;
+    _enforcing = true;
     try {
-      final swPing = Stopwatch()..start();
-      final sock = await Socket.connect('1.1.1.1', 443, timeout: const Duration(seconds: 3));
-      swPing.stop();
-      sock.destroy();
-      pingMs = swPing.elapsedMilliseconds.clamp(1, 999);
-
-      final swDown = Stopwatch()..start();
-      final res = await http
-          .get(Uri.parse('https://speed.cloudflare.com/__down?bytes=2000000'))
-          .timeout(const Duration(seconds: 8));
-      swDown.stop();
-      if (res.statusCode == 200 && swDown.elapsedMilliseconds > 0) {
-        final bits = res.bodyBytes.length * 8.0;
-        final seconds = swDown.elapsedMilliseconds / 1000.0;
-        downMbps = double.parse(((bits / seconds) / 1000000.0).toStringAsFixed(1));
-      } else {
-        failed = true;
+      final now = at ?? DateTime.now();
+      for (final d in List.of(_devices)) {
+        final inWindow = isInScheduleWindow(
+            enabled: d.scheduleEnabled, start: d.scheduleStart, end: d.scheduleEnd, days: d.scheduleDays, now: now);
+        if (inWindow && !d.isBlocked && !isMyPhone(d)) {
+          await setBlocked(d, true, by: 'schedule');
+        } else if (!inWindow && _blocks[d.mac]?['by'] == 'schedule') {
+          await setBlocked(d, false);
+        }
       }
-    } catch (_) {
-      failed = true;
+    } finally {
+      _enforcing = false;
     }
+  }
 
-    _lastSpeedTest = SpeedTestResult(
-      pingMs: pingMs,
-      downloadMbps: downMbps,
-      uploadMbps: upMbps, // Upload test not measured — honestly stays null ("غير متاح")
-      failed: failed && pingMs == null && downMbps == null,
-      timestamp: DateTime.now(),
-    );
-    _isRunningSpeedTest = false;
+  /// Saves, reads the settings back, and reports what the router really holds.
+  Future<WifiSaveOutcome> saveWifiConfig(WifiConfig next, {Duration settle = const Duration(seconds: 3)}) async {
+    final driver = _driver;
+    if (driver == null) return WifiSaveOutcome.failed;
+    final gen = _generation;
+    final current = _wifiConfig;
+    final accepted = await driver.updateWifiConfig(current, next);
+    await Future<void>.delayed(settle);
+    WifiConfig after;
+    try {
+      after = await driver.fetchWifiConfig();
+    } catch (_) {
+      after = const WifiConfig(loadedFromRouter: false);
+    }
+    if (gen != _generation) return WifiSaveOutcome.unconfirmed;
+    if (after.loadedFromRouter) {
+      _wifiConfig = after;
+      notifyListeners();
+      final matches = WifiBandChange.band24(after, next).isEmpty &&
+          WifiBandChange.band5(after, next).isEmpty &&
+          WifiBandChange.guest(after, next).isEmpty;
+      if (matches) return WifiSaveOutcome.confirmed;
+      return accepted ? WifiSaveOutcome.unconfirmed : WifiSaveOutcome.failed;
+    }
+    return accepted ? WifiSaveOutcome.unconfirmed : WifiSaveOutcome.failed;
+  }
+
+  Future<CommandResult> changeWifiChannel(int channel, {bool is5Ghz = false}) async =>
+      await _driver?.setWifiChannel(channel, is5Ghz: is5Ghz) ?? CommandResult.failed;
+
+  Future<bool> rebootRouter() async => await _driver?.reboot() ?? false;
+
+  void startSpeedTest({SpeedTest? test}) {
+    if (_speed.running) return;
+    _speed = const SpeedProgress(phase: SpeedPhase.ping);
     notifyListeners();
+    _speedSub = (test ?? SpeedTest()).run().listen((p) {
+      _speed = p;
+      if (p.phase == SpeedPhase.done) {
+        _lastSpeedTest = SpeedTestResult(
+          pingMs: p.pingMs,
+          jitterMs: p.jitterMs,
+          downloadMbps: p.downloadMbps,
+          uploadMbps: p.uploadMbps,
+          timestamp: DateTime.now(),
+        );
+        unawaited(_save(_kSpeedKey, _lastSpeedTest!.toJson()));
+      }
+      notifyListeners();
+    });
+  }
+
+  void stopSpeedTest() {
+    _speedSub?.cancel();
+    _speedSub = null;
+    if (_speed.running) {
+      _speed = const SpeedProgress();
+      notifyListeners();
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _generation++;
+    _scheduleTimer?.cancel();
+    _speedSub?.cancel();
     _driver?.dispose();
     super.dispose();
   }

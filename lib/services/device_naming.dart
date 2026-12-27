@@ -27,19 +27,29 @@ class DeviceNaming {
     return n;
   }
 
-  /// Arabic fallback label from vendor + category, e.g. "تلفزيون Samsung".
-  static String arabicLabel(String vendor, DeviceCategory category) {
-    final v = (vendor == 'Unknown Device' || vendor == 'Unknown Vendor' || vendor == 'Connected Device') ? '' : vendor;
-    final kind = switch (category) {
-      DeviceCategory.phone => 'موبايل',
-      DeviceCategory.tablet => 'تابلت',
-      DeviceCategory.laptop => 'لابتوب',
-      DeviceCategory.tv => 'تلفزيون',
-      DeviceCategory.console => 'جهاز ألعاب',
-      DeviceCategory.iot => 'جهاز ذكي',
-      DeviceCategory.unknown => 'جهاز',
-    };
-    return v.isEmpty ? kind : '$kind $v';
+  static String kindLabel(DeviceCategory category, {required bool arabic}) => switch (category) {
+        DeviceCategory.phone => arabic ? 'موبايل' : 'Phone',
+        DeviceCategory.tablet => arabic ? 'تابلت' : 'Tablet',
+        DeviceCategory.laptop => arabic ? 'كمبيوتر' : 'Computer',
+        DeviceCategory.tv => arabic ? 'تلفزيون' : 'TV',
+        DeviceCategory.console => arabic ? 'جهاز ألعاب' : 'Game console',
+        DeviceCategory.iot => arabic ? 'جهاز ذكي' : 'Smart device',
+        DeviceCategory.unknown => arabic ? 'جهاز' : 'Device',
+      };
+
+  /// Fallback label from maker + kind, e.g. "تلفزيون Samsung" / "Samsung TV".
+  static String fallbackLabel(String vendor, DeviceCategory category, {required bool arabic}) {
+    final kind = kindLabel(category, arabic: arabic);
+    if (vendor.isEmpty) return kind;
+    return arabic ? '$kind $vendor' : '$vendor $kind';
+  }
+
+  /// The one name shown for a device everywhere in the app.
+  static String nameOf(ConnectedDevice d, {required bool arabic}) {
+    final custom = d.customName?.trim() ?? '';
+    if (custom.isNotEmpty) return custom;
+    if (isUsableName(d.hostname, d.ip)) return d.hostname;
+    return fallbackLabel(d.vendor, d.category, arabic: arabic);
   }
 
   static Future<String?> resolveName(String ip) async {
@@ -231,18 +241,79 @@ class DeviceNaming {
     return null;
   }
 
-  /// Fill hostname/vendor/category for a device that only has IP (+ maybe MAC).
-  static Future<ConnectedDevice> enrich(ConnectedDevice d) async {
-    final vendor = d.mac.contains(':') ? OuiLookup.lookupVendor(d.mac) : d.vendor;
+  /// Fill name/maker/kind for a device. [upnp] is what the device announced
+  /// about itself (TVs, consoles, speakers), the most specific source we have.
+  static Future<ConnectedDevice> enrich(ConnectedDevice d, {UpnpIdentity? upnp}) async {
+    final oui = d.hasRealMac ? OuiLookup.lookupVendor(d.mac) : '';
+    final vendor = oui.isNotEmpty ? oui : (upnp?.maker.isNotEmpty == true ? upnp!.maker : d.vendor);
     var host = isUsableName(d.hostname, d.ip) ? cleanName(d.hostname) : '';
-    if (host.isEmpty || host == vendor) {
-      host = await resolveName(d.ip) ?? '';
-    }
-    final category = OuiLookup.inferCategory(host, vendor);
+    if (host.isEmpty && upnp != null) host = upnp.name;
+    if (host.isEmpty && d.isOnline) host = await resolveName(d.ip) ?? '';
+    final guess = OuiLookup.inferCategory('$host ${upnp?.name ?? ''} ${upnp?.model ?? ''} ${upnp?.type ?? ''}', vendor);
     return d.copyWith(
-      hostname: host.isNotEmpty ? host : arabicLabel(vendor, category),
+      hostname: host,
       vendor: vendor,
-      category: category,
+      category: guess != DeviceCategory.unknown ? guess : d.category,
     );
+  }
+}
+
+class UpnpIdentity {
+  final String name;
+  final String model;
+  final String maker;
+  final String type;
+
+  const UpnpIdentity({this.name = '', this.model = '', this.maker = '', this.type = ''});
+
+  static UpnpIdentity parse(String xml) {
+    String tag(String t) =>
+        RegExp('<$t>([^<]*)</$t>', caseSensitive: false).firstMatch(xml)?.group(1)?.replaceAll('&amp;', '&').trim() ?? '';
+    return UpnpIdentity(
+        name: tag('friendlyName'), model: tag('modelName'), maker: tag('manufacturer'), type: tag('deviceType'));
+  }
+
+  /// Asks every UPnP device on the network to introduce itself.
+  static Future<Map<String, UpnpIdentity>> discover({Duration wait = const Duration(milliseconds: 1800)}) async {
+    final locations = <String, Uri>{};
+    RawDatagramSocket? socket;
+    try {
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      final s = socket;
+      final sub = s.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = s.receive();
+        if (dg == null) return;
+        final loc = RegExp(r'^location:\s*(\S+)', caseSensitive: false, multiLine: true)
+            .firstMatch(utf8.decode(dg.data, allowMalformed: true))
+            ?.group(1);
+        final uri = Uri.tryParse(loc ?? '');
+        // Only follow a link that points back at the device that sent it.
+        if (uri != null && uri.scheme == 'http' && uri.host == dg.address.address) {
+          locations.putIfAbsent(uri.host, () => uri);
+        }
+      });
+      final query = ascii.encode('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n'
+          'MAN: "ssdp:discover"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n');
+      s.send(query, InternetAddress('239.255.255.250'), 1900);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      s.send(query, InternetAddress('239.255.255.250'), 1900);
+      await Future<void>.delayed(wait);
+      await sub.cancel();
+    } catch (_) {
+    } finally {
+      socket?.close();
+    }
+    final out = <String, UpnpIdentity>{};
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    await Future.wait(locations.entries.map((e) async {
+      try {
+        final res = await (await client.getUrl(e.value)).close().timeout(const Duration(seconds: 3));
+        final body = await res.transform(const Utf8Decoder(allowMalformed: true)).join().timeout(const Duration(seconds: 3));
+        out[e.key] = parse(body);
+      } catch (_) {}
+    }));
+    client.close(force: true);
+    return out;
   }
 }

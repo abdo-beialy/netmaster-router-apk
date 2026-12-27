@@ -1,53 +1,65 @@
 import 'package:flutter/material.dart';
 
 import 'screens/add_router_wizard.dart';
-import 'screens/home_devices_screen.dart';
-import 'screens/router_settings_screen.dart';
+import 'screens/devices_screen.dart';
+import 'screens/home_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/speed_screen.dart';
 import 'screens/wifi_screen.dart';
 import 'services/app_state.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/ui.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Draw first; saved settings and the router load behind the first frame.
   final state = AppState();
-  await state.init();
   runApp(NetBigApp(state: state));
+  state.init();
 }
 
 class NetBigApp extends StatelessWidget {
   final AppState state;
-
   const NetBigApp({super.key, required this.state});
 
   @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        return MaterialApp(
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: state,
+        builder: (context, _) => MaterialApp(
           debugShowCheckedModeBanner: false,
           title: state.s.appName,
-          theme: AppTheme.lightTheme(),
-          builder: (context, child) {
-            return Directionality(
-              textDirection: state.isArabic ? TextDirection.rtl : TextDirection.ltr,
-              child: child ?? const SizedBox.shrink(),
-            );
-          },
-          home: state.hasProfiles
-              ? MainShell(state: state)
-              : AddRouterWizard(state: state, canCancel: false),
-        );
-      },
-    );
-  }
+          theme: AppTheme.light(),
+          darkTheme: AppTheme.dark(),
+          themeMode: state.themeMode,
+          builder: (context, child) => Directionality(
+            textDirection: state.isArabic ? TextDirection.rtl : TextDirection.ltr,
+            child: child ?? const SizedBox.shrink(),
+          ),
+          home: !state.isReady
+              ? const Scaffold()
+              : state.hasProfiles
+                  ? MainShell(state: state)
+                  : AddRouterWizard(state: state, canCancel: false),
+        ),
+      );
+}
+
+/// App update status shared by the home and settings tabs.
+class AppUpdate {
+  final AppUpdateInfo? info;
+  final bool checking;
+  final double? progress;
+  final String installed;
+  final VoidCallback check;
+  final VoidCallback install;
+
+  const AppUpdate(
+      {this.info, this.checking = false, this.progress, required this.installed, required this.check, required this.install});
 }
 
 class MainShell extends StatefulWidget {
   final AppState state;
-
   const MainShell({super.key, required this.state});
 
   @override
@@ -55,135 +67,97 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
-  int _tabIndex = 0;
-  AppUpdateInfo? _availableUpdate;
-  bool _checkingUpdate = false;
-  String _installedVersion = AppUpdateService.currentVersion;
-  double? _updateProgress;
+  int _tab = 0;
+  AppUpdateInfo? _info;
+  bool _checking = false;
+  double? _progress;
+  String _installed = AppUpdateService.currentVersion;
+
+  AppState get state => widget.state;
 
   @override
   void initState() {
     super.initState();
-    AppUpdateService.installedVersion().then((v) { if (mounted) setState(() => _installedVersion = v); });
-    _checkForUpdate(silent: true);
+    AppUpdateService.installedVersion().then((v) {
+      if (mounted) setState(() => _installed = v);
+    });
+    _check(silent: true);
   }
 
-  Future<void> _checkForUpdate({bool silent = false}) async {
-    if (_checkingUpdate) return;
-    setState(() => _checkingUpdate = true);
+  Future<void> _check({bool silent = false}) async {
+    if (_checking) return;
+    setState(() => _checking = true);
     final info = await AppUpdateService.checkForUpdate();
     if (!mounted) return;
     setState(() {
-      _checkingUpdate = false;
-      _availableUpdate = info;
+      _checking = false;
+      _info = info;
     });
     if (!silent && info == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            widget.state.isArabic
-                ? 'أنت تستخدم أحدث نسخة (v${_installedVersion})'
-                : 'You are on the latest version (v${_installedVersion})',
-          ),
-        ),
-      );
+      toast(context, state.t('مفيش نسخة أحدث من $_installed', 'No version newer than $_installed'));
     }
   }
 
-  Future<void> _installUpdate() async {
-    final info = _availableUpdate;
-    if (info == null || _updateProgress != null) return;
-    setState(() => _updateProgress = 0.02);
-
-    final ok = await AppUpdateService.downloadAndInstall(
-      info.downloadUrl,
-      onProgress: (p) {
-        if (mounted) setState(() => _updateProgress = p);
-      },
-    );
-
+  Future<void> _install() async {
+    final info = _info;
+    if (info == null || _progress != null) return;
+    setState(() => _progress = 0);
+    final ok = await AppUpdateService.downloadAndInstall(info.downloadUrl, onProgress: (p) {
+      if (mounted) setState(() => _progress = p);
+    });
     if (!mounted) return;
-    setState(() => _updateProgress = null);
-
+    setState(() => _progress = null);
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            widget.state.isArabic
-                ? 'تعذر تثبيت التحديث — تأكد من السماح بتثبيت التطبيقات من هذا المصدر'
-                : 'Could not launch installer — allow installing unknown apps if prompted',
-          ),
-        ),
-      );
+      toast(
+          context,
+          state.t('التحديث متثبتش. اسمح بتثبيت التطبيقات من NetBig وجرّب تاني.',
+              'The update was not installed. Allow NetBig to install apps, then try again.'));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isAr = widget.state.isArabic;
-
-    final screens = [
-      HomeDevicesScreen(
-        state: widget.state,
-        availableUpdate: _availableUpdate,
-        updateProgress: _updateProgress,
-        onInstallUpdate: _installUpdate,
-        onNavigate: (i) => setState(() => _tabIndex = i),
-      ),
-      WifiScreen(state: widget.state),
-      RouterSettingsScreen(state: widget.state),
-      SettingsScreen(
-        state: widget.state,
-        availableUpdate: _availableUpdate,
-        isCheckingUpdate: _checkingUpdate,
-        updateProgress: _updateProgress,
-        onCheckUpdate: () => _checkForUpdate(silent: false),
-        onInstallUpdate: _installUpdate,
-        installedVersion: _installedVersion,
-      ),
-    ];
-
+    final t = state.t;
+    final update = AppUpdate(
+        info: _info, checking: _checking, progress: _progress, installed: _installed, check: _check, install: _install);
     final titles = [
-      isAr ? 'الأجهزة' : 'Devices',
-      isAr ? 'الواي فاي' : 'Wi-Fi',
-      isAr ? 'الراوتر' : 'Router',
-      isAr ? 'الإعدادات' : 'Settings',
+      t('الرئيسية', 'Home'),
+      t('الأجهزة', 'Devices'),
+      t('السرعة', 'Speed'),
+      t('الواي فاي', 'Wi-Fi'),
+      t('الإعدادات', 'Settings'),
     ];
-
+    const icons = [Icons.home_rounded, Icons.devices_rounded, Icons.speed_rounded, Icons.wifi_rounded, Icons.tune_rounded];
     return Scaffold(
-      appBar: AppBar(title: Text(titles[_tabIndex])),
-      body: widget.state.isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : IndexedStack(index: _tabIndex, children: screens),
+      appBar: AppBar(
+        title: Text(titles[_tab]),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(3),
+          child: state.isRefreshing || state.link == RouterLink.connecting
+              ? const LinearProgressIndicator(minHeight: 3)
+              : const SizedBox(height: 3),
+        ),
+      ),
+      body: IndexedStack(index: _tab, children: [
+        HomeScreen(state: state, update: update, onOpenTab: (i) => setState(() => _tab = i)),
+        DevicesScreen(state: state),
+        SpeedScreen(state: state),
+        WifiScreen(state: state),
+        SettingsScreen(state: state, update: update),
+      ]),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (i) => setState(() => _tabIndex = i),
+        selectedIndex: _tab,
+        onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.devices_outlined),
-            selectedIcon: const Icon(Icons.devices_rounded),
-            label: isAr ? 'الأجهزة' : 'Devices',
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.wifi_rounded),
-            label: isAr ? 'الواي فاي' : 'Wi-Fi',
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.router_outlined),
-            selectedIcon: const Icon(Icons.router_rounded),
-            label: isAr ? 'الراوتر' : 'Router',
-          ),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: _availableUpdate != null,
-              child: const Icon(Icons.settings_outlined),
+          for (var i = 0; i < titles.length; i++)
+            NavigationDestination(
+              label: titles[i],
+              icon: Badge(
+                isLabelVisible: (i == 4 && _info != null) || (i == 1 && state.unknownDevices.isNotEmpty),
+                backgroundColor: context.c.accent,
+                child: Icon(icons[i]),
+              ),
             ),
-            selectedIcon: Badge(
-              isLabelVisible: _availableUpdate != null,
-              child: const Icon(Icons.settings_rounded),
-            ),
-            label: isAr ? 'الإعدادات' : 'Settings',
-          ),
         ],
       ),
     );

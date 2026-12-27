@@ -1,30 +1,18 @@
 import 'package:flutter/material.dart';
 
+import '../main.dart' show AppUpdate;
 import '../services/app_state.dart';
 import '../services/router_http.dart';
-import '../services/update_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/ui.dart';
+import 'add_router_wizard.dart';
+import 'admin_webview_screen.dart';
+import 'router_login_sheet.dart';
 
-/// Dedicated Settings tab (Tab 4): App Updates, Language, and Router Diagnostics.
 class SettingsScreen extends StatefulWidget {
   final AppState state;
-  final AppUpdateInfo? availableUpdate;
-  final bool isCheckingUpdate;
-  final double? updateProgress;
-  final VoidCallback onCheckUpdate;
-  final VoidCallback onInstallUpdate;
-  final String installedVersion;
-
-  const SettingsScreen({
-    super.key,
-    required this.state,
-    required this.availableUpdate,
-    required this.isCheckingUpdate,
-    required this.updateProgress,
-    required this.onCheckUpdate,
-    required this.onInstallUpdate,
-    this.installedVersion = AppUpdateService.currentVersion,
-  });
+  final AppUpdate update;
+  const SettingsScreen({super.key, required this.state, required this.update});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -97,211 +85,178 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<bool> _confirm(String title, String body, String action) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(widget.state.t('إلغاء', 'Cancel'))),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: ctx.c.danger, foregroundColor: ctx.c.card),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(action),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
   @override
   Widget build(BuildContext context) {
-    final isAr = widget.state.isArabic;
+    final state = widget.state;
+    final update = widget.update;
+    final t = state.t;
+    final c = context.c;
+    final active = state.activeProfile;
 
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 36),
-      children: [
-        // Updates section
-        _SectionTitle(title: isAr ? 'تحديثات التطبيق' : 'App Updates'),
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 20),
-          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: AppColors.border)),
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'NetBig v${widget.installedVersion}',
-                          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          widget.availableUpdate != null
-                              ? (isAr
-                                  ? 'تتوفر نسخة أحدث v${widget.availableUpdate!.latestVersion}'
-                                  : 'New version v${widget.availableUpdate!.latestVersion} available')
-                              : (isAr ? 'اضغط للفحص من صفحة الإصدارات' : 'Tap to check for new releases'),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  if (widget.availableUpdate != null)
-                    FilledButton(
-                      onPressed: widget.updateProgress != null ? null : widget.onInstallUpdate,
-                      child: Text(
-                        widget.updateProgress != null
-                            ? '${(widget.updateProgress! * 100).round()}%'
-                            : (isAr ? 'تحديث الآن' : 'Update'),
-                      ),
-                    )
-                  else
-                    OutlinedButton(
-                      onPressed: widget.isCheckingUpdate ? null : widget.onCheckUpdate,
-                      child: Text(
-                        widget.isCheckingUpdate
-                            ? (isAr ? 'جاري الفحص...' : 'Checking...')
-                            : (isAr ? 'فحص التحديثات' : 'Check'),
-                      ),
-                    ),
-                ],
+    Widget item(String title, {String? subtitle, Widget? trailing, VoidCallback? onTap, Color? color}) => ListTile(
+          contentPadding: const EdgeInsetsDirectional.fromSTEB(20, 4, 16, 4),
+          title: Text(title, style: context.text.titleMedium?.copyWith(color: color)),
+          subtitle: subtitle == null ? null : Text(subtitle, style: context.text.bodySmall),
+          trailing: trailing ?? (onTap == null ? null : Icon(Icons.chevron_right_rounded, color: c.ink3)),
+          onTap: onTap,
+        );
+    Widget group(List<Widget> children) => Panel(
+          padding: EdgeInsets.zero,
+          child: Column(children: [
+            for (final (i, w) in children.indexed) ...[if (i > 0) const Divider(indent: 20), w],
+          ]),
+        );
+
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 40), children: [
+      GroupTitle(t('الراوتر', 'Router')),
+      group([
+        for (final p in state.profiles)
+          item(
+            p.name,
+            subtitle: p.gatewayIp,
+            onTap: p.id == active?.id ? null : () => state.selectProfile(p.id),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (p.id == active?.id) Icon(Icons.check_rounded, color: c.ok),
+              IconButton(
+                tooltip: t('امسح الراوتر', 'Remove router'),
+                icon: Icon(Icons.delete_outline_rounded, color: c.ink3),
+                onPressed: () async {
+                  if (await _confirm(
+                      t('تمسح ${p.name}؟', 'Remove ${p.name}?'),
+                      t('هيتمسح من التطبيق بس. الأجهزة الموقوفة هتفضل موقوفة على الراوتر.',
+                          'It is removed from the app only. Blocked devices stay blocked on the router.'),
+                      t('امسح', 'Remove'))) {
+                    state.deleteProfile(p.id);
+                  }
+                },
               ),
-              if (widget.updateProgress != null) ...[
-                const SizedBox(height: 12),
-                LinearProgressIndicator(value: widget.updateProgress, minHeight: 5),
-              ],
-            ],
+            ]),
           ),
-        ),
-
-        // Language section
-        _SectionTitle(title: isAr ? 'التفضيلات' : 'Preferences'),
-        Container(
-          color: AppColors.surface,
-          child: ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-            title: Text(widget.state.s.language, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-            trailing: Text(
-              isAr ? 'العربية' : 'English',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.primary),
-            ),
-            onTap: widget.state.toggleLanguage,
-          ),
-        ),
-
-        // Internet speed test (restored from v1 line-health screen)
-        _SectionTitle(title: widget.state.s.speedTest),
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 20),
-          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: AppColors.border)),
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (widget.state.lastSpeedTest != null) ...[
-                Text(
-                  widget.state.lastSpeedTest!.failed
-                      ? widget.state.s.speedTestFailed
-                      : 'Ping: ${widget.state.lastSpeedTest!.pingMs ?? '-'} ms • '
-                          '↓ ${widget.state.lastSpeedTest!.downloadMbps?.toStringAsFixed(1) ?? '-'} Mbps',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 12),
-              ],
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: OutlinedButton(
-                  onPressed: widget.state.isRunningSpeedTest
-                      ? null
-                      : () => widget.state.runSpeedAndPingTest(),
-                  child: Text(widget.state.isRunningSpeedTest
-                      ? (isAr ? 'جاري القياس...' : 'Testing...')
-                      : widget.state.s.runSpeedTest),
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        // Router SMS inbox (restored from v1, 5G CPE)
-        if (widget.state.smsList.isNotEmpty) ...[
-          _SectionTitle(title: widget.state.s.smsInbox),
-          Container(
-            color: AppColors.surface,
-            child: Column(
-              children: [
-                for (final sms in widget.state.smsList)
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
-                    title: Text('${sms.sender} • ${sms.date}',
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                    subtitle: Text(sms.content),
-                  ),
-              ],
-            ),
-          ),
-        ],
-
-        // Router Diagnostics (helps support exact ISP firmware like STC DZS ZNID)
-        if (widget.state.activeProfile != null) ...[
-          _SectionTitle(title: isAr ? 'تشخيص الاتصال بالراوتر' : 'Router Connection Diagnostics'),
-          Container(
-            color: AppColors.surface,
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isAr
-                      ? 'إذا لم تظهر بيانات راوترك، اضغط فحص لمعرفة نوع صفحة الدخول في راوترك الفعلي.'
-                      : 'If router metrics show unavailable, run a probe to inspect your router’s login page.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: OutlinedButton(
-                    onPressed: _runningDiag ? null : _runRouterDiagnostic,
-                    child: Text(_runningDiag
-                        ? (isAr ? 'جاري الفحص...' : 'Probing...')
-                        : (isAr ? 'فحص استجابة الراوتر' : 'Probe Router Response')),
-                  ),
-                ),
-                if (_diagOutput != null) ...[
-                  const SizedBox(height: 14),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.background,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: Directionality(
-                      textDirection: TextDirection.ltr,
-                      child: SelectableText(
-                        _diagOutput!,
-                        style: const TextStyle(fontSize: 12.5, fontFamily: 'monospace'),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
+        item(t('ضيف راوتر', 'Add a router'),
+            onTap: () => Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => AddRouterWizard(state: state, canCancel: true)))),
+      ]),
+      if (active != null && !active.isDemo) ...[
+        const SizedBox(height: 12),
+        group([
+          item(t('بيانات الدخول', 'Login details'), onTap: () => showRouterLogin(context, state)),
+          item(t('صفحة الراوتر', 'Router page'),
+              onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => AdminWebViewScreen(profile: active, isArabic: state.isArabic)))),
+          if (state.capabilities.supportsReboot)
+            item(t('إعادة تشغيل الراوتر', 'Restart router'), color: c.danger, onTap: () async {
+              if (!await _confirm(
+                  t('تعيد تشغيل الراوتر؟', 'Restart the router?'),
+                  t('النت هيقطع عن كل الأجهزة دقيقة أو اتنين.', 'Everyone loses internet for a minute or two.'),
+                  t('أعد التشغيل', 'Restart'))) {
+                return;
+              }
+              final ok = await state.rebootRouter();
+              if (context.mounted) {
+                toast(
+                    context,
+                    ok
+                        ? t('أمر إعادة التشغيل اتبعت', 'Restart command sent')
+                        : t('الراوتر منفذش إعادة التشغيل', 'The router did not restart'));
+              }
+            }),
+        ]),
       ],
-    );
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  final String title;
-
-  const _SectionTitle({required this.title});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 24, 24, 10),
-      child: Text(
-        title,
-        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textMuted),
+      GroupTitle(t('التطبيق', 'App')),
+      Panel(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(t('المظهر', 'Appearance'), style: context.text.titleMedium),
+          const SizedBox(height: 10),
+          Segments(
+            labels: [t('زي الموبايل', 'System'), t('فاتح', 'Light'), t('غامق', 'Dark')],
+            selected: state.themeMode.index,
+            onChanged: (i) => state.setThemeMode(ThemeMode.values[i]),
+          ),
+          const SizedBox(height: 18),
+          Text(t('اللغة', 'Language'), style: context.text.titleMedium),
+          const SizedBox(height: 10),
+          Segments(
+            labels: const ['العربية', 'English'],
+            selected: state.isArabic ? 0 : 1,
+            onChanged: (i) {
+              if ((i == 0) != state.isArabic) state.toggleLanguage();
+            },
+          ),
+        ]),
       ),
-    );
+      const SizedBox(height: 12),
+      Panel(
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('NetBig ${update.installed}', style: context.text.titleMedium),
+              if (update.info != null)
+                Text(t('نسخة ${update.info!.latestVersion} جاهزة', 'Version ${update.info!.latestVersion} is ready'),
+                    style: context.text.bodySmall),
+            ]),
+          ),
+          if (update.info != null)
+            FilledButton(
+              onPressed: update.progress != null ? null : update.install,
+              child: Text(update.progress != null ? '${(update.progress! * 100).round()}%' : t('حدّث', 'Update')),
+            )
+          else
+            OutlinedButton(
+              onPressed: update.checking ? null : update.check,
+              child: Text(update.checking ? t('بنشوف…', 'Checking…') : t('فيه تحديث؟', 'Check for update')),
+            ),
+        ]),
+      ),
+      if (state.smsList.isNotEmpty) ...[
+        GroupTitle(t('رسايل شريحة الراوتر', 'Router SIM messages')),
+        group([
+          for (final sms in state.smsList) item(sms.content, subtitle: '${sms.sender} · ${sms.date}'),
+        ]),
+      ],
+      if (active != null && !active.isDemo) ...[
+        GroupTitle(t('لو راوترك مش شغال كويس', 'If your router is not working well')),
+        Panel(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(
+                t('الفحص بيشوف الصفحات اللي راوترك بيرد عليها. ابعت النتيجة عشان نضيف دعم موديلك. مفيهاش الباسورد.',
+                    'The check lists which pages your router answers. Send the result so your model can be supported. It does not include your password.'),
+                style: context.text.bodyMedium),
+            const SizedBox(height: 14),
+            OutlinedButton(
+              onPressed: _runningDiag ? null : _runRouterDiagnostic,
+              child: Text(_runningDiag ? t('بنفحص…', 'Checking…') : t('افحص الراوتر', 'Check router')),
+            ),
+            if (_diagOutput != null) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(color: c.bg, borderRadius: BorderRadius.circular(12)),
+                child: SelectableText(_diagOutput!,
+                    textDirection: TextDirection.ltr,
+                    style: context.text.bodySmall?.copyWith(fontFamily: 'monospace', color: c.ink)),
+              ),
+            ],
+          ]),
+        ),
+      ],
+    ]);
   }
 }

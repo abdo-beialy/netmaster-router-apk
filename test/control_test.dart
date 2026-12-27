@@ -1,0 +1,277 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:netmaster_router/models/router_models.dart';
+import 'package:netmaster_router/screens/wifi_screen.dart' show wifiQrPayload;
+import 'package:netmaster_router/services/app_state.dart';
+import 'package:netmaster_router/services/oui_lookup.dart';
+import 'package:netmaster_router/services/router_driver.dart';
+import 'package:netmaster_router/services/speed_test.dart';
+import 'package:netmaster_router/services/update_service.dart';
+import 'package:netmaster_router/services/wifi_channel_analyzer.dart';
+import 'package:netmaster_router/widgets/speed_gauge.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Router that forgets blocked devices from its client list, like real ones.
+class FakeRouter implements RouterDriver {
+  final Set<String> blocked = {};
+  bool connectHangs = false;
+  static const tv = 'AA:BB:CC:00:00:01', pc = 'AC:BB:CC:00:00:02';
+
+  @override
+  Future<DriverAuthResult> connect() async {
+    if (connectHangs) await Completer<void>().future;
+    return const DriverAuthResult(success: true, message: 'ok');
+  }
+
+  @override
+  Future<List<ConnectedDevice>> fetchDevices() async => [
+        for (final (m, n) in [(tv, 'LivingRoomTV'), (pc, 'Work-Laptop')])
+          if (!blocked.contains(m)) ConnectedDevice(mac: m, ip: '192.0.2.${m.codeUnitAt(16)}', hostname: n, vendor: '', category: DeviceCategory.unknown),
+      ];
+
+  @override
+  Future<Set<String>?> fetchBlockedMacs() async => null;
+
+  @override
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
+    block ? blocked.add(mac) : blocked.remove(mac);
+    return CommandResult.confirmed;
+  }
+
+  @override
+  Future<LineStats> fetchLineStats() async => const LineStats(lineType: 'FTTH');
+  @override
+  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig(loadedFromRouter: false);
+  @override
+  Future<List<RouterSms>> fetchSms() async => [];
+  @override
+  void dispose() {}
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+const profile = RouterProfile(
+    id: 'p1',
+    name: 'Home',
+    countryCode: 'SA',
+    ispName: 'STC',
+    gatewayIp: '192.0.2.1',
+    username: 'admin',
+    password: 'x',
+    type: RouterType.huaweiEg8145v5Ftth);
+
+Future<void> until(bool Function() ok) async {
+  for (var i = 0; i < 150 && !ok(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+  expect(ok(), isTrue);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'), (_) async => null);
+  });
+
+  Future<AppState> open(FakeRouter r) async {
+    final s = AppState(createDriver: (_) => r);
+    await s.init();
+    return s;
+  }
+
+  test('launch does not wait for a router that never answers', () async {
+    final first = await open(FakeRouter());
+    await first.addOrUpdateProfile(profile);
+    await until(() => first.devices.length == 2 && !first.isRefreshing);
+    first.dispose();
+
+    final sw = Stopwatch()..start();
+    final s = await open(FakeRouter()..connectHangs = true);
+    expect(sw.elapsedMilliseconds, lessThan(1000));
+    expect(s.isReady, isTrue);
+    expect(s.link, RouterLink.connecting);
+    // Last known devices are shown, marked offline until confirmed.
+    expect(s.devices.map((d) => d.hostname), containsAll(['LivingRoomTV', 'Work-Laptop']));
+    expect(s.onlineCount, 0);
+    s.dispose();
+  });
+
+  test('a blocked device stays listed and can be released after a restart', () async {
+    final router = FakeRouter();
+    var s = await open(router);
+    await s.addOrUpdateProfile(profile);
+    await until(() => s.devices.length == 2 && !s.isRefreshing);
+    await s.setBlocked(s.deviceByMac(FakeRouter.tv)!, true);
+    await s.refreshAll();
+    expect(s.deviceByMac(FakeRouter.tv)!.isBlocked, isTrue);
+    s.dispose();
+
+    s = await open(router);
+    await until(() => s.link == RouterLink.full && !s.isRefreshing);
+    final tv = s.deviceByMac(FakeRouter.tv)!;
+    expect(tv.isBlocked, isTrue);
+    expect(s.nameOf(tv), 'LivingRoomTV');
+    await s.setBlocked(tv, false);
+    expect(router.blocked, isEmpty);
+    s.dispose();
+  });
+
+  test('schedule releases what it blocked, but never a manual block', () async {
+    final router = FakeRouter();
+    final s = await open(router);
+    await s.addOrUpdateProfile(profile);
+    await until(() => s.devices.length == 2 && !s.isRefreshing);
+    final night = DateTime(2026, 12, 27, 23, 30), noon = DateTime(2026, 12, 28, 12);
+    await s.setBlocked(s.deviceByMac(FakeRouter.pc)!, true);
+    for (final m in [FakeRouter.tv, FakeRouter.pc]) {
+      await s.saveSchedule(s.deviceByMac(m)!, enabled: true, start: '23:00', end: '07:00', days: const []);
+    }
+    await s.enforceSchedules(at: night);
+    expect(router.blocked, {FakeRouter.tv, FakeRouter.pc});
+    await s.refreshAll();
+    await s.enforceSchedules(at: noon);
+    expect(router.blocked, {FakeRouter.pc});
+    s.dispose();
+  });
+
+  test('devices from the first scan are known, later ones are new', () async {
+    final router = FakeRouter()..blocked.add(FakeRouter.pc);
+    final s = await open(router);
+    await s.addOrUpdateProfile(profile);
+    await until(() => s.devices.length == 1 && !s.isRefreshing);
+    expect(s.unknownDevices, isEmpty);
+    router.blocked.clear();
+    await s.refreshAll();
+    expect(s.unknownDevices.map((d) => d.mac), [FakeRouter.pc]);
+    s.dispose();
+  });
+
+  group('speed test', () {
+    test('ignores the slow start', () {
+      final m = ThroughputMeter();
+      var bytes = 0;
+      for (var ms = 100; ms <= 10000; ms += 100) {
+        bytes += ms <= 2000 ? 100000 : 3000000; // 8 then 240 Mbps
+        m.add(ms, bytes);
+      }
+      expect(m.result, closeTo(240, 1));
+      expect(m.live, closeTo(240, 1));
+    });
+
+    test('measures a server of known speed', () async {
+      final server = await HttpServer.bind('127.0.0.1', 0);
+      // The whole server sends 10 MB/s = 80 Mbps, shared by all connections.
+      final active = <HttpResponse>{};
+      final chunk = List.filled(50000, 1);
+      final timer = Timer.periodic(const Duration(milliseconds: 20), (_) {
+        for (final r in active) {
+          r.add(chunk.sublist(0, 200000 ~/ active.length));
+        }
+      });
+      server.listen((q) async {
+        if (q.uri.path == '/__up') {
+          try {
+            await q.drain<void>();
+            await q.response.close();
+          } catch (_) {} // the test cuts uploads off when time is up
+        } else if (q.uri.queryParameters['bytes'] == '0') {
+          await q.response.close();
+        } else {
+          q.response.bufferOutput = false;
+          active.add(q.response);
+          unawaited(q.response.done.then((_) {}, onError: (_) {}).whenComplete(() => active.remove(q.response)));
+        }
+      });
+      final events = await SpeedTest(
+              base: Uri.parse('http://127.0.0.1:${server.port}'),
+              downloadTime: const Duration(seconds: 4),
+              uploadTime: const Duration(seconds: 2),
+              rampUp: const Duration(seconds: 1),
+              streams: 4)
+          .run()
+          .toList();
+      timer.cancel();
+      await server.close(force: true);
+      final end = events.last;
+      expect(end.phase, SpeedPhase.done);
+      expect(end.downloadMbps, closeTo(80, 16));
+      expect(end.uploadMbps, greaterThan(0));
+      expect(end.pingMs, lessThan(50));
+      expect(events.where((e) => e.phase == SpeedPhase.download).length, greaterThan(20));
+    });
+
+    test('fails clearly when there is no internet', () async {
+      final events = await SpeedTest(base: Uri.parse('http://127.0.0.1:1')).run().toList();
+      expect(events.last.phase, SpeedPhase.failed);
+    });
+
+    test('gauge scale', () {
+      expect(SpeedGauge.position(0), 0);
+      expect(SpeedGauge.position(100), 0.5);
+      expect(SpeedGauge.position(5000), 1);
+    });
+  });
+
+  test('maker list loads and names devices', () async {
+    final reg = OuiLookup.parseRegistry(File('assets/data/oui.txt').readAsStringSync());
+    expect(reg.length, greaterThan(9000));
+    expect(OuiLookup.parseRegistry('Foo\tAABBCC112233'), {'AABBCC': 'Foo', '112233': 'Foo'});
+    for (final (host, vendor, kind) in [
+      ('LivingRoomTV', '', DeviceCategory.tv),
+      ('[TV] Samsung 7 Series', 'Samsung', DeviceCategory.tv),
+      ('Ahmeds-iPhone', 'Apple', DeviceCategory.phone),
+      ('iPad', 'Apple', DeviceCategory.tablet),
+      ('DESKTOP-A1B2', 'Intel', DeviceCategory.laptop),
+      ('PS5-123', 'Sony', DeviceCategory.console),
+      ('ESP_12AB', 'Espressif', DeviceCategory.iot),
+      ('Galaxy-S23', 'Samsung', DeviceCategory.phone),
+      ('', '', DeviceCategory.unknown),
+    ]) {
+      expect(OuiLookup.inferCategory(host, vendor), kind, reason: host);
+    }
+  });
+
+  test('QR escapes reserved characters', () {
+    expect(wifiQrPayload(r'My;Net', r'a:b\c"d,e'), r'WIFI:T:WPA;S:My\;Net;P:a\:b\\c\"d\,e;;');
+    expect(wifiQrPayload('Open', null), 'WIFI:T:nopass;S:Open;;');
+  });
+
+  test('updater picks this app, not the first apk', () {
+    expect(
+        AppUpdateService.pickApkUrl(jsonDecode(
+            '[{"name":"NetMaster-latest.apk","browser_download_url":"old"},{"name":"NetBig-latest.apk","browser_download_url":"new"}]')),
+        'new');
+  });
+
+  test('analyzer never suggests radar channels', () {
+    final r = WifiChannelAnalyzer.analyzeNetworks(const [
+      ScannedWifiAp(ssid: 'Mine', bssid: '1', frequencyMhz: 5180, channel: 42, primaryChannel: 36, channelWidthMhz: 80, levelDbm: -45, is5Ghz: true, isCurrentNetwork: true),
+      ScannedWifiAp(ssid: 'N', bssid: '2', frequencyMhz: 5200, channel: 42, primaryChannel: 40, channelWidthMhz: 80, levelDbm: -55, is5Ghz: true),
+    ]);
+    expect(r.currentChannel5, 36);
+    expect(r.bestChannel5, 149);
+  });
+
+  test('blocking one device on a 5G router keeps the others blocked', () {
+    const a = 'AA:BB:CC:00:00:01', b = 'AA:BB:CC:00:00:02';
+    final first = HuaweiHilinkDriver.buildMacFilter(const [], a, true)!;
+    final second = HuaweiHilinkDriver.buildMacFilter(HuaweiHilinkDriver.parseMacFilter(first), b, true)!;
+    expect(HuaweiHilinkDriver.parseMacFilter(second).single.macs, [a, b]);
+    final released = HuaweiHilinkDriver.buildMacFilter(HuaweiHilinkDriver.parseMacFilter(second), a, false)!;
+    expect(HuaweiHilinkDriver.parseMacFilter(released).single.macs, [b]);
+  });
+
+  test('Huawei guest network is the second 2.4 GHz one', () {
+    final rows = HuaweiFtthDriver.parseStWlanRows('function stWlan(domain,ssid,enable,Channel) {}'
+        'new stWlan("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1","Home","1","9");'
+        'new stWlan("InternetGatewayDevice.LANDevice.1.WLANConfiguration.2","Visitors","0","9");'
+        'new stWlan("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5","Home-5G","1","36");');
+    expect(HuaweiFtthDriver.guestRow(rows)?['ssid'], 'Visitors');
+  });
+}

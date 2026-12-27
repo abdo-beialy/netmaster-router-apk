@@ -18,7 +18,7 @@
 3. رفعه وتحديثه تلقائياً على نفس الرابط الثابت ده عشان تنزله على موبايلك مباشرة في أي وقت:
 
 **الرابط المباشر الدائم لأحدث APK:**
-https://github.com/abdo-beialy/netmaster-router-apk/releases/download/latest/NetMaster-latest.apk
+https://github.com/abdo-beialy/netmaster-router-apk/releases/download/latest/NetBig-latest.apk
 
 **صفحة الإصدارات (Releases):**
 https://github.com/abdo-beialy/netmaster-router-apk/releases/tag/latest

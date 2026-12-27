@@ -310,6 +310,16 @@ class ConnectedDevice {
     this.scheduleDays = const [],
   });
 
+  bool get hasRealMac => mac.contains(':');
+
+  /// Phones hide their factory MAC behind a random one per network, so the
+  /// maker cannot be looked up (locally administered bit is set).
+  bool get hasPrivateMac {
+    if (!hasRealMac) return false;
+    final first = int.tryParse(mac.substring(0, 2), radix: 16) ?? 0;
+    return first & 0x02 != 0;
+  }
+
   String get displayName =>
       (customName != null && customName!.trim().isNotEmpty) ? customName! : (hostname.isNotEmpty ? hostname : vendor);
 
@@ -424,7 +434,6 @@ class WifiConfig {
   final String? guestSsid;
   final String? guestPassword;
   final bool guestEnabled;
-  final int guestSpeedLimitMbps;
 
   const WifiConfig({
     this.loadedFromRouter = false,
@@ -438,7 +447,6 @@ class WifiConfig {
     this.guestSsid,
     this.guestPassword,
     this.guestEnabled = false,
-    this.guestSpeedLimitMbps = 10,
   });
 
   WifiConfig copyWith({
@@ -453,7 +461,6 @@ class WifiConfig {
     String? guestSsid,
     String? guestPassword,
     bool? guestEnabled,
-    int? guestSpeedLimitMbps,
   }) {
     return WifiConfig(
       loadedFromRouter: loadedFromRouter ?? this.loadedFromRouter,
@@ -467,9 +474,29 @@ class WifiConfig {
       guestSsid: guestSsid ?? this.guestSsid,
       guestPassword: guestPassword ?? this.guestPassword,
       guestEnabled: guestEnabled ?? this.guestEnabled,
-      guestSpeedLimitMbps: guestSpeedLimitMbps ?? this.guestSpeedLimitMbps,
     );
   }
+}
+
+/// The fields of one SSID that changed; null means "leave as it is".
+class WifiBandChange {
+  final String? ssid;
+  final String? password;
+  final bool? enabled;
+  final bool? hidden;
+
+  const WifiBandChange._(this.ssid, this.password, this.enabled, this.hidden);
+
+  static T? _diff<T>(T? a, T? b) => b != null && a != b ? b : null;
+
+  factory WifiBandChange.band24(WifiConfig a, WifiConfig b) => WifiBandChange._(_diff(a.ssid24, b.ssid24),
+      _diff(a.password24, b.password24), _diff(a.enabled24, b.enabled24), _diff(a.hidden24, b.hidden24));
+  factory WifiBandChange.band5(WifiConfig a, WifiConfig b) =>
+      WifiBandChange._(_diff(a.ssid5, b.ssid5), _diff(a.password5, b.password5), _diff(a.enabled5, b.enabled5), null);
+  factory WifiBandChange.guest(WifiConfig a, WifiConfig b) => WifiBandChange._(_diff(a.guestSsid, b.guestSsid),
+      _diff(a.guestPassword, b.guestPassword), _diff(a.guestEnabled, b.guestEnabled), null);
+
+  bool get isEmpty => ssid == null && password == null && enabled == null && hidden == null;
 }
 
 class RouterSms {

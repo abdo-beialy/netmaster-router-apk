@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:network_info_plus/network_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:wifi_scan/wifi_scan.dart';
@@ -6,7 +8,12 @@ class ScannedWifiAp {
   final String ssid;
   final String bssid;
   final int frequencyMhz;
+
+  /// Center channel of the whole block (e.g. 155 for an 80 MHz network).
   final int channel;
+
+  /// The channel set in the router page (e.g. 149 for that same network).
+  final int primaryChannel;
   final int channelWidthMhz; // 20, 40, 80, 160
   final int levelDbm;
   final bool is5Ghz;
@@ -17,11 +24,12 @@ class ScannedWifiAp {
     required this.bssid,
     required this.frequencyMhz,
     required this.channel,
+    int? primaryChannel,
     this.channelWidthMhz = 20,
     required this.levelDbm,
     required this.is5Ghz,
     this.isCurrentNetwork = false,
-  });
+  }) : primaryChannel = primaryChannel ?? channel;
 }
 
 class ChannelScore {
@@ -63,7 +71,19 @@ class ChannelAnalysisReport {
 class WifiChannelAnalyzer {
   static const List<int> channels24List = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
   static const List<int> preferred24Channels = [1, 6, 11];
-  static const List<int> channels5List = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
+
+  /// 5 GHz channels we recommend. The rest are shared with radar (DFS): the
+  /// router may leave them on its own, and many devices cannot see them.
+  static const List<int> channels5List = [36, 40, 44, 48, 149, 153, 157, 161];
+
+  static double _blockCenter(int channel, int widthMhz) {
+    if (widthMhz >= 80) return channel < 100 ? 42 : 155;
+    if (widthMhz >= 40) {
+      final base = channel < 100 ? 36 : 149;
+      return base + ((channel - base) ~/ 8) * 8 + 2.0;
+    }
+    return channel.toDouble();
+  }
 
   /// Converts Wi-Fi center frequency in MHz to standard channel number.
   static int frequencyToChannel(int freqMhz) {
@@ -144,6 +164,7 @@ class WifiChannelAnalyzer {
               bssid: ap.bssid,
               frequencyMhz: centerFreq,
               channel: ch,
+              primaryChannel: frequencyToChannel(ap.frequency),
               channelWidthMhz: _mapChannelWidth(ap.channelWidth),
               levelDbm: ap.level,
               is5Ghz: is5,
@@ -184,13 +205,10 @@ class WifiChannelAnalyzer {
       int exactCount = 0;
       for (final ap in aps24) {
         if (ap.isCurrentNetwork) continue; // Don't count our own router as interference
-        final dist = (ap.channel - ch).abs();
-        if (dist == 0) {
-          exactCount++;
-          interference += signalWeight(ap.levelDbm);
-        } else if (dist <= 3) {
-          interference += signalWeight(ap.levelDbm) * (1.0 - dist * 0.25);
-        }
+        // A 40 MHz neighbor reaches two channels further on each side.
+        final dist = math.max(0, (ap.channel - ch).abs() - (ap.channelWidthMhz >= 40 ? 2 : 0));
+        if (ap.primaryChannel == ch) exactCount++;
+        if (dist <= 3) interference += signalWeight(ap.levelDbm) * (1.0 - dist * 0.25);
       }
       return ChannelScore(
         channel: ch,
@@ -199,37 +217,17 @@ class WifiChannelAnalyzer {
       );
     }).toList();
 
-    // 5 GHz: account for actual channel bandwidth (20/40/80/160 MHz)!
-    // E.g. an 80 MHz AP centered on Ch 42 occupies Ch 36, 40, 44, 48 (half-span = 6 channels).
-    int halfSpan5Ghz(int widthMhz) {
-      if (widthMhz >= 160) return 14;
-      if (widthMhz >= 80) return 6;
-      if (widthMhz >= 40) return 2;
-      return 0;
-    }
-
-    // The router's own channel may be a wide-channel center (e.g. Ch 155
-    // for 40/80 MHz) that is not a standard 20 MHz channel in the list.
-    // It must still be scored, otherwise the analyzer always tells the
-    // user to move off a clean channel it never evaluated.
-    int? cur5Early;
-    for (final ap in aps5) {
-      if (ap.isCurrentNetwork) cur5Early ??= ap.channel;
-    }
-    final candidateChannels5 = <int>{
-      ...channels5List,
-      ?cur5Early,
-    }.toList()
-      ..sort();
-
-    final scores5 = candidateChannels5.map((ch) {
+    // 5 GHz: our router fills a whole block too, so compare block with block.
+    final own5 = aps5.where((a) => a.isCurrentNetwork).firstOrNull;
+    final ownWidth = own5?.channelWidthMhz ?? 80;
+    final scores5 = ({...channels5List, ?own5?.primaryChannel}.toList()..sort()).map((ch) {
+      final center = ch == own5?.primaryChannel ? own5!.channel.toDouble() : _blockCenter(ch, ownWidth);
       double interference = 0;
       int overlappingCount = 0;
       for (final ap in aps5) {
         if (ap.isCurrentNetwork) continue;
-        final span = halfSpan5Ghz(ap.channelWidthMhz);
-        final dist = (ap.channel - ch).abs();
-        if (dist <= span) {
+        // Channel numbers are 5 MHz apart: half a block is width / 10.
+        if ((ap.channel - center).abs() < (ap.channelWidthMhz + ownWidth) / 10) {
           overlappingCount++;
           interference += signalWeight(ap.levelDbm);
         }
@@ -245,8 +243,8 @@ class WifiChannelAnalyzer {
     int? cur5;
     for (final ap in aps) {
       if (ap.isCurrentNetwork) {
-        if (!ap.is5Ghz) cur24 ??= ap.channel;
-        if (ap.is5Ghz) cur5 ??= ap.channel;
+        if (!ap.is5Ghz) cur24 ??= ap.primaryChannel;
+        if (ap.is5Ghz) cur5 ??= ap.primaryChannel;
       }
     }
 

@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
-import 'package:network_info_plus/network_info_plus.dart';
 
 import '../models/router_models.dart';
 import 'device_naming.dart';
@@ -15,8 +14,59 @@ class DriverAuthResult {
   final bool success;
   final String message;
 
-  const DriverAuthResult({required this.success, required this.message});
+  /// The router answers, but the admin login could not be confirmed (or this
+  /// model has no login support), so control commands may not work.
+  final bool limited;
+
+  const DriverAuthResult({required this.success, required this.message, this.limited = false});
 }
+
+/// What really happened to a command sent to the router.
+enum CommandResult {
+  /// The router was read again and reports the new state.
+  confirmed,
+
+  /// The router accepted the request but its state could not be read back.
+  sent,
+
+  /// The router refused, or still reports the old state.
+  failed,
+
+  /// This router/firmware has no such feature.
+  unsupported;
+
+  bool get accepted => this == confirmed || this == sent;
+}
+
+final _macPattern = RegExp(r'(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}');
+
+String normalizeMac(String mac) => mac.toUpperCase().replaceAll('-', ':');
+
+Set<String> extractMacs(String body) =>
+    _macPattern.allMatches(body).map((m) => normalizeMac(m.group(0)!)).toSet();
+
+/// Huawei pages escape punctuation in JS strings (`\x2d`, `\x3a`...).
+String unescapeJs(String v) => v.replaceAllMapped(
+    RegExp(r'\\x([0-9a-fA-F]{2})'), (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)));
+
+String escapeXml(String v) => v
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+
+String unescapeXml(String v) => v
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
+
+String _form(Map<String, String> fields) => fields.entries
+    .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+    .join('&');
+
+const _formHeader = {'Content-Type': 'application/x-www-form-urlencoded'};
 
 abstract class RouterDriver {
   final RouterProfile profile;
@@ -30,12 +80,26 @@ abstract class RouterDriver {
   Future<LineStats> fetchLineStats();
   Future<WifiConfig> fetchWifiConfig();
   Future<List<RouterSms>> fetchSms() async => [];
-  Future<bool> setDeviceBlocked(String mac, bool block);
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps);
-  Future<bool> updateWifiConfig(WifiConfig config);
-  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async => false;
+
+  /// MACs the router itself reports as blocked; null when it cannot be read.
+  Future<Set<String>?> fetchBlockedMacs() async => null;
+  Future<CommandResult> setDeviceBlocked(String mac, bool block);
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps);
+
+  /// Sends only the fields that differ between [current] and [next].
+  /// Returns whether the router accepted every request; the caller re-reads
+  /// the configuration to find out what was really applied.
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next);
+  Future<CommandResult> setWifiChannel(int channel, {bool is5Ghz = false}) async => CommandResult.unsupported;
   Future<bool> reboot();
   void dispose() {}
+
+  /// Never claims a block/unblock worked unless the router's own list agrees.
+  Future<CommandResult> verifyBlock(String mac, bool block) async {
+    final macs = await fetchBlockedMacs();
+    if (macs == null) return CommandResult.sent;
+    return macs.contains(normalizeMac(mac)) == block ? CommandResult.confirmed : CommandResult.failed;
+  }
 }
 
 class RouterDriverFactory {
@@ -62,71 +126,6 @@ class RouterDriverFactory {
         return GenericLanDriver(profile);
     }
   }
-
-  /// Auto-detects the local gateway IP and fingerprints the router brand/model
-  static Future<({String gatewayIp, RouterType detectedType, String banner})> autoDetectRouter() async {
-    String? gw;
-    try {
-      final info = NetworkInfo();
-      gw = await info.getWifiGatewayIP();
-    } catch (_) {}
-
-    final candidates = <String>[
-      if (gw != null && gw.isNotEmpty) gw,
-      '192.168.100.1',
-      '192.168.1.1',
-      '192.168.8.1',
-      '192.168.0.1',
-    ].toSet().toList();
-
-    final http = RouterHttpClient(timeout: const Duration(seconds: 2));
-    try {
-      for (final ip in candidates) {
-        try {
-          final res = await http.get(Uri.parse('http://$ip/'), timeout: const Duration(seconds: 2));
-          final body = res.body.toLowerCase();
-          final headers = res.headers.values.join(' ').toLowerCase();
-          final combined = '$body $headers';
-
-          if (combined.contains('eg8145') ||
-              combined.contains('hg8245') ||
-              combined.contains('getrandcount.asp') ||
-              combined.contains('ont')) {
-            return (gatewayIp: ip, detectedType: RouterType.huaweiEg8145v5Ftth, banner: 'Huawei EG8145V5');
-          }
-          if (combined.contains('znid') || combined.contains('zhone') || combined.contains('dzs') || combined.contains('dasan')) {
-            return (gatewayIp: ip, detectedType: RouterType.dzsZnidFtth, banner: 'DZS ZNID GPON');
-          }
-          if (combined.contains('hilink') || combined.contains('mobilewifi') || combined.contains('sestokinfo')) {
-            return (gatewayIp: ip, detectedType: RouterType.huawei5gHilink, banner: 'Huawei 5G CPE');
-          }
-          if (combined.contains('mc801') || combined.contains('mc888') || combined.contains('goform_get_cmd_process')) {
-            return (gatewayIp: ip, detectedType: RouterType.zte5gCpe, banner: 'ZTE 5G CPE');
-          }
-          if (combined.contains('h168n') || combined.contains('h188a') || combined.contains('zxhn') || combined.contains('zte')) {
-            return (gatewayIp: ip, detectedType: RouterType.zteVdsl, banner: 'ZTE ZXHN H168N / H188A');
-          }
-          if (combined.contains('hg630') || combined.contains('hg633') || combined.contains('dg8045') || combined.contains('huawei')) {
-            return (gatewayIp: ip, detectedType: RouterType.huaweiVdsl, banner: 'Huawei HG630 / DG8045');
-          }
-          if (combined.contains('tp-link') || combined.contains('archer') || combined.contains('vn020')) {
-            return (gatewayIp: ip, detectedType: RouterType.tpLink, banner: 'TP-Link');
-          }
-          if (res.isOk) {
-            return (gatewayIp: ip, detectedType: RouterType.genericLan, banner: 'Router ($ip)');
-          }
-        } catch (_) {}
-      }
-    } finally {
-      http.close();
-    }
-
-    return (
-      gatewayIp: gw ?? '192.168.100.1',
-      detectedType: RouterType.genericLan,
-      banner: 'Router (${gw ?? '192.168.100.1'})',
-    );
-  }
 }
 
 /// Real local subnet scanner that discovers phones, TVs, consoles, and laptops on Android
@@ -140,7 +139,7 @@ class LocalLanScanner {
     final parts = gatewayIp.split('.');
     if (parts.length == 4) {
       final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-      const batchSize = 32;
+      const batchSize = 64;
       for (var start = 2; start <= 254; start += batchSize) {
         final end = (start + batchSize - 1).clamp(2, 254);
         final batch = <Future<void>>[];
@@ -194,7 +193,6 @@ class LocalLanScanner {
     } catch (_) {}
 
     // 4. Build clean device list with OUI vendor + reverse DNS hostname where available
-    final devices = <ConnectedDevice>[];
     final sortedIps = aliveIps.toList()
       ..sort((a, b) {
         final la = int.tryParse(a.split('.').last) ?? 0;
@@ -214,11 +212,7 @@ class LocalLanScanner {
           connectionType: 'Wi-Fi / LAN',
         ),
     ];
-    // Resolve real names in parallel (reverse DNS + mDNS + NetBIOS),
-    // Arabic vendor label when nothing answers.
-    devices.addAll(await Future.wait(raw.map(DeviceNaming.enrich)));
-
-    return devices;
+    return raw;
   }
 
   static Future<bool> _pingHost(String ip) async {
@@ -305,7 +299,7 @@ class HuaweiFtthDriver extends RouterDriver {
     for (final m in RegExp(r'new\s+stWlan\s*\(([^)]*)\)').allMatches(body)) {
       final values = RegExp(r'"((?:[^"\\]|\\.)*)"')
           .allMatches(m.group(1)!)
-          .map((v) => v.group(1)!.replaceAll(r'\x2e', '.').replaceAll(r'\x2f', '/'))
+          .map((v) => unescapeJs(v.group(1)!))
           .toList();
       final row = <String, String>{};
       for (var i = 0; i < fields.length && i < values.length; i++) {
@@ -330,32 +324,48 @@ class HuaweiFtthDriver extends RouterDriver {
     return [];
   }
 
-  Map<String, String>? _rowForBand(List<Map<String, String>> rows, bool is5Ghz) {
-    for (final r in rows) {
-      final ch = int.tryParse(r['Channel'] ?? '') ?? 0;
-      if (is5Ghz ? ch > 14 : (ch >= 1 && ch <= 14)) return r;
-    }
-    return rows.isEmpty ? null : (is5Ghz && rows.length > 1 ? rows[1] : rows.first);
+  static int _wlanIndex(Map<String, String> row) =>
+      int.tryParse(RegExp(r'WLANConfiguration\.(\d+)').firstMatch(row['domain'] ?? row['Domain'] ?? '')?.group(1) ?? '') ?? 0;
+
+  static bool _rowIs5Ghz(Map<String, String> row) {
+    final ch = int.tryParse(row['Channel'] ?? '') ?? 0;
+    // Auto-channel radios can report 0; Huawei ONTs use SSID 5-8 for 5 GHz.
+    return ch > 0 ? ch > 14 : _wlanIndex(row) >= 5;
+  }
+
+  static Map<String, String>? _rowForBand(List<Map<String, String>> rows, bool is5Ghz) =>
+      rows.where((r) => _rowIs5Ghz(r) == is5Ghz).firstOrNull;
+
+  /// The second 2.4 GHz SSID is what Huawei ONTs offer for guests.
+  static Map<String, String>? guestRow(List<Map<String, String>> rows) =>
+      rows.where((r) => !_rowIs5Ghz(r)).skip(1).firstOrNull;
+
+  static String? _domainOf(Map<String, String>? row) {
+    final d = row?['domain'] ?? row?['Domain'];
+    return d == null || d.isEmpty ? null : d;
+  }
+
+  Future<RouterHttpResponse> _set(String path, Map<String, String> fields) async {
+    // Tokens are single use: every write needs a fresh one.
+    _randToken = await _fetchToken();
+    return _http.post(_uri(path), headers: _formHeader, body: _form({...fields, 'x.X_HW_Token': _randToken}));
   }
 
   @override
-  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+  Future<CommandResult> setWifiChannel(int channel, {bool is5Ghz = false}) async {
     try {
-      final row = _rowForBand(await _wlanRows(), is5Ghz);
-      final domain = row?['domain'] ?? row?['Domain'];
-      if (domain == null || domain.isEmpty) return false;
-      _randToken = await _fetchToken();
-      final res = await _http.post(
-        _uri('/set.cgi?x=${Uri.encodeComponent(domain)}&RequestFile=html/amp/wlaninfo/wlaninfo.asp'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'x.Channel=$channel&x.AutoChannelEnable=0&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
+      final domain = _domainOf(_rowForBand(await _wlanRows(), is5Ghz));
+      if (domain == null) return CommandResult.failed;
+      final res = await _set(
+        '/set.cgi?x=${Uri.encodeComponent(domain)}&RequestFile=html/amp/wlaninfo/wlaninfo.asp',
+        {'x.Channel': '$channel', 'x.AutoChannelEnable': '0'},
       );
-      if (!res.isOk) return false;
-      // Verify by re-reading: only claim success if the router reports the new channel.
+      if (!res.isOk) return CommandResult.failed;
       final after = _rowForBand(await _wlanRows(), is5Ghz);
-      return int.tryParse(after?['Channel'] ?? '') == channel;
+      if (after == null) return CommandResult.sent;
+      return int.tryParse(after['Channel'] ?? '') == channel ? CommandResult.confirmed : CommandResult.failed;
     } catch (_) {
-      return false;
+      return CommandResult.failed;
     }
   }
 
@@ -363,31 +373,44 @@ class HuaweiFtthDriver extends RouterDriver {
   Future<List<ConnectedDevice>> fetchDevices() async {
     try {
       final res = await _http.get(_uri('/html/bbsp/common/GetLanUserDevInfo.asp'));
-      final matches = RegExp(r'new\s+USERDevice\(([^)]+)\)', caseSensitive: false).allMatches(res.body);
-      final list = <ConnectedDevice>[];
-      for (final m in matches) {
-        final fields = m.group(1)!.split(',').map((s) => s.replaceAll('"', '').replaceAll("'", '').trim()).toList();
-        if (fields.length >= 6) {
-          final ip = fields[1];
-          final mac = fields[2].toUpperCase();
-          final portType = fields[3];
-          final host = fields.length > 9 ? fields[9] : '';
-          final online = fields[5].toLowerCase() == 'online';
-          final vendor = OuiLookup.lookupVendor(mac);
-          list.add(ConnectedDevice(
-            mac: mac,
-            ip: ip,
-            hostname: host.isNotEmpty ? host : vendor,
-            vendor: vendor,
-            category: OuiLookup.inferCategory(host, vendor),
-            isOnline: online,
-            connectionType: portType.toUpperCase().contains('WIFI') ? 'Wi-Fi' : 'LAN',
-          ));
-        }
-      }
+      final list = parseUserDevices(res.body);
       if (list.isNotEmpty) return list;
     } catch (_) {}
     return LocalLanScanner.scanLocalSubnet(profile.gatewayIp);
+  }
+
+  /// Reads `new USERDevice(...)` rows. Uses the page's own signature when it
+  /// is present because the column order differs between firmwares.
+  static List<ConnectedDevice> parseUserDevices(String body) {
+    final sig = RegExp(r'function\s+USERDevice\s*\(([^)]*)\)').firstMatch(body);
+    final names = sig?.group(1)!.split(',').map((e) => e.trim().toLowerCase()).toList();
+    final list = <ConnectedDevice>[];
+    for (final m in RegExp(r'new\s+USERDevice\(([^)]+)\)', caseSensitive: false).allMatches(body)) {
+      final f = m.group(1)!.split(',').map((e) => unescapeJs(e.replaceAll('"', '').replaceAll("'", '').trim())).toList();
+      String at(List<String> keys, int fallback) {
+        for (final k in keys) {
+          final i = names?.indexOf(k) ?? -1;
+          if (i >= 0 && i < f.length) return f[i];
+        }
+        return fallback < f.length ? f[fallback] : '';
+      }
+
+      final mac = extractMacs(f.join(' ')).firstOrNull;
+      if (f.length < 6 || mac == null) continue;
+      final host = at(['hostname'], 9);
+      final port = '${at(['port'], 3)} ${at(['porttype'], 7)}'.toUpperCase();
+      final vendor = OuiLookup.lookupVendor(mac);
+      list.add(ConnectedDevice(
+        mac: mac,
+        ip: at(['ipaddr', 'ip'], 1),
+        hostname: host == '--' ? '' : host,
+        vendor: vendor,
+        category: OuiLookup.inferCategory(host, vendor),
+        isOnline: f.any((v) => v.toLowerCase() == 'online'),
+        connectionType: port.contains('WIFI') || port.contains('SSID') ? 'Wi-Fi' : 'LAN',
+      ));
+    }
+    return list;
   }
 
   @override
@@ -416,75 +439,157 @@ class HuaweiFtthDriver extends RouterDriver {
     try {
       final res = await _http.get(_uri('/html/amp/wlanbasic/WlanBasic.asp'));
       if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
-      final rows = parseStWlanRows(res.body);
-      final pskMatches = RegExp(r'new\s+stPreSharedKey\([^,]+,"([^"]+)"', caseSensitive: false).allMatches(res.body).toList();
-      final row24 = _rowForBand(rows, false);
-      final row5 = rows.length > 1 ? _rowForBand(rows, true) : null;
-      final ssid24 = row24?['ssid'] ?? row24?['SSID'];
-      if (ssid24 == null || ssid24.isEmpty) return const WifiConfig(loadedFromRouter: false);
-      return WifiConfig(
-        loadedFromRouter: true,
-        ssid24: ssid24,
-        password24: pskMatches.isNotEmpty ? pskMatches.first.group(1) : null,
-        enabled24: (row24?['enable'] ?? '1') == '1',
-        ssid5: row5?['ssid'] ?? row5?['SSID'],
-        password5: pskMatches.length > 1 ? pskMatches[1].group(1) : null,
-        enabled5: row5 != null && (row5['enable'] ?? '1') == '1',
-      );
+      return parseWifiPage(res.body);
     } catch (_) {
       return const WifiConfig(loadedFromRouter: false);
     }
   }
 
+  static WifiConfig parseWifiPage(String body) {
+    final rows = parseStWlanRows(body);
+    final psks = RegExp(r'new\s+stPreSharedKey\s*\(\s*"([^"]*)"\s*,\s*"([^"]*)"', caseSensitive: false)
+        .allMatches(body)
+        .map((m) => (domain: unescapeJs(m.group(1)!), key: unescapeJs(m.group(2)!)))
+        .toList();
+    // Match each key to its own SSID by domain, never by list position.
+    String? pskFor(Map<String, String>? row) {
+      final d = _domainOf(row);
+      if (d == null) return null;
+      final key = psks.where((p) => p.domain.startsWith('$d.')).map((p) => p.key).firstOrNull;
+      return key == null || key.isEmpty || RegExp(r'^\*+$').hasMatch(key) ? null : key;
+    }
+
+    String? ssidOf(Map<String, String>? r) => r?['ssid'] ?? r?['SSID'];
+    bool on(Map<String, String>? r) => r != null && (r['enable'] ?? r['Enable'] ?? '1') == '1';
+    bool hidden(Map<String, String>? r) =>
+        (r?['SSIDAdvertisementEnabled'] ?? r?['wlHide'] ?? r?['BroadCast'] ?? '1') == '0';
+
+    final r24 = _rowForBand(rows, false);
+    final r5 = _rowForBand(rows, true);
+    final guest = guestRow(rows);
+    if ((ssidOf(r24) ?? '').isEmpty) return const WifiConfig(loadedFromRouter: false);
+    return WifiConfig(
+      loadedFromRouter: true,
+      ssid24: ssidOf(r24),
+      password24: pskFor(r24),
+      enabled24: on(r24),
+      hidden24: hidden(r24),
+      ssid5: ssidOf(r5),
+      password5: pskFor(r5),
+      enabled5: on(r5),
+      guestSsid: ssidOf(guest),
+      guestPassword: pskFor(guest),
+      guestEnabled: on(guest),
+    );
+  }
+
+  static const _macPage = 'html/bbsp/macfilter/macfilter.asp';
+
+  /// Filter rows as (domain, mac), plus whether the filter is on and whether
+  /// it is a whitelist (adding a device there would cut off everyone else).
+  static ({List<({String domain, String mac})> rows, bool enabled, bool whitelist})? parseMacFilter(String body) {
+    if (!body.toLowerCase().contains('macfilter')) return null;
+    final rows = <({String domain, String mac})>[];
+    for (final m in RegExp(r'new\s+\w*MacFilter\w*\s*\(([^)]*)\)', caseSensitive: false).allMatches(body)) {
+      final text = unescapeJs(m.group(1)!);
+      final mac = extractMacs(text).firstOrNull;
+      final domain = RegExp(r'InternetGatewayDevice[\w.]*MacFilter\.\d+').firstMatch(text)?.group(0);
+      if (mac != null && domain != null) rows.add((domain: domain, mac: mac));
+    }
+    String? flag(String name) =>
+        RegExp('(?:var\\s+)?$name\\s*=\\s*["\']?(\\d)', caseSensitive: false).firstMatch(body)?.group(1);
+    return (rows: rows, enabled: flag('enableFilter') != '0', whitelist: flag('Mode') == '1');
+  }
+
+  Future<({List<({String domain, String mac})> rows, bool enabled, bool whitelist})?> _macFilter() async {
+    final res = await _http.get(_uri('/$_macPage'));
+    return res.isOk ? parseMacFilter(res.body) : null;
+  }
+
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async {
+  Future<Set<String>?> fetchBlockedMacs() async {
     try {
-      final path = block
-          ? '/html/bbsp/macfilter/add.cgi?x=InternetGatewayDevice.X_HW_Security.MacFilter&RequestFile=html/bbsp/macfilter/macfilter.asp'
-          : '/html/bbsp/macfilter/del.cgi?RequestFile=html/bbsp/macfilter/macfilter.asp';
-      final res = await _http.post(
-        _uri(path),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'x.SourceMACAddress=${Uri.encodeComponent(mac)}&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
-      );
-      return res.isOk;
+      final f = await _macFilter();
+      if (f == null || f.whitelist) return null;
+      return f.enabled ? f.rows.map((r) => r.mac).toSet() : <String>{};
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async {
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
     try {
-      final res = await _http.post(
-        _uri('/html/bbsp/qossmart/set.cgi?RequestFile=html/bbsp/qossmart/qossmart.asp'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'x.SourceIP=$ip&x.DownRate=${downMbps * 1024}&x.UpRate=${upMbps * 1024}&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
-      );
-      return res.isOk;
+      final f = await _macFilter();
+      if (f == null) return CommandResult.failed;
+      if (f.whitelist) return CommandResult.failed;
+      const node = 'InternetGatewayDevice.X_HW_Security';
+      final row = f.rows.where((r) => r.mac == normalizeMac(mac)).firstOrNull;
+      if (block) {
+        if (row == null) {
+          final res = await _set('/html/bbsp/macfilter/add.cgi?x=$node.MacFilter&RequestFile=$_macPage',
+              {'x.SourceMACAddress': normalizeMac(mac)});
+          if (!res.isOk) return CommandResult.failed;
+        }
+        if (!f.enabled) {
+          await _set('/html/bbsp/macfilter/set.cgi?x=$node&RequestFile=$_macPage',
+              {'x.MacFilterRight': '1', 'x.MacFilterPolicy': '0'});
+        }
+      } else if (row != null) {
+        final res = await _set('/html/bbsp/macfilter/del.cgi?RequestFile=$_macPage', {row.domain: ''});
+        if (!res.isOk) return CommandResult.failed;
+      }
+      return await verifyBlock(mac, block);
     } catch (_) {
-      return false;
+      return CommandResult.failed;
     }
   }
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async {
-    if (config.ssid24 == null || config.password24 == null) return false;
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async {
+    try {
+      const page = 'html/bbsp/qossmart/qossmart.asp';
+      if (!(await _http.get(_uri('/$page'))).isOk) return CommandResult.unsupported;
+      final res = await _set('/html/bbsp/qossmart/set.cgi?RequestFile=$page',
+          {'x.SourceIP': ip, 'x.DownRate': '${downMbps * 1024}', 'x.UpRate': '${upMbps * 1024}'});
+      if (!res.isOk) return CommandResult.failed;
+      final after = unescapeJs((await _http.get(_uri('/$page'))).body);
+      return after.contains(ip) && after.contains('${downMbps * 1024}') ? CommandResult.confirmed : CommandResult.sent;
+    } catch (_) {
+      return CommandResult.failed;
+    }
+  }
+
+  @override
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async {
     try {
       final rows = await _wlanRows();
-      final row24 = _rowForBand(rows, false);
-      final domain = row24?['domain'] ?? row24?['Domain'];
-      if (domain == null || domain.isEmpty) return false;
-      _randToken = await _fetchToken();
-      final res = await _http.post(
-        _uri('/set.cgi?x=${Uri.encodeComponent(domain)}&RequestFile=html/amp/wlanbasic/WlanBasic.asp'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'x.SSID=${Uri.encodeComponent(config.ssid24!)}'
-            '&x.PreSharedKey=${Uri.encodeComponent(config.password24!)}'
-            '&x.Enable=${config.enabled24 ? 1 : 0}'
-            '&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
-      );
-      return res.isOk;
+      var ok = true;
+      Future<void> apply(Map<String, String>? row, WifiBandChange c) async {
+        if (c.isEmpty) return;
+        final domain = _domainOf(row);
+        if (domain == null) {
+          ok = false;
+          return;
+        }
+        final x = Uri.encodeComponent(domain);
+        final res = await _set(
+          '/set.cgi?x=$x${c.password != null ? '&k=$x.PreSharedKey.1' : ''}&RequestFile=html/amp/wlanbasic/WlanBasic.asp',
+          {
+            if (c.ssid != null) 'x.SSID': c.ssid!,
+            if (c.enabled != null) 'x.Enable': c.enabled! ? '1' : '0',
+            if (c.hidden != null) 'x.SSIDAdvertisementEnabled': c.hidden! ? '0' : '1',
+            if (c.password != null) 'k.PreSharedKey': c.password!,
+          },
+        );
+        ok = ok && res.isOk;
+      }
+
+      // The main network goes last: changing it can drop this phone's Wi-Fi.
+      await apply(guestRow(rows), WifiBandChange.guest(current, next));
+      await apply(_rowForBand(rows, true), WifiBandChange.band5(current, next));
+      await apply(_rowForBand(rows, false), WifiBandChange.band24(current, next));
+      return ok;
     } catch (_) {
       return false;
     }
@@ -581,7 +686,17 @@ class DzsZnidFtthDriver extends RouterDriver {
     final ssids = valuesFor(['wlSsid', 'wlSSID', 'ssid', 'networkName', 'wifiName', 'wlanName']);
     if (ssids.isEmpty) return null;
     final passes = valuesFor(['wlWpaPsk', 'wpaPsk', 'passphrase', 'wifiPassword', 'wlanPassword', 'psk']);
+    // Broadcom firmwares expose the guest SSID as the wl0v1 virtual interface.
+    String? named(String key) => RegExp('\\b$key["\']?\\s*[:=]\\s*["\']?([^"\';,}<]*)').firstMatch(body)?.group(1)?.trim();
+    final guest = named('wlSsid_wl0v1');
+    final hasGuest = guest != null && guest.isNotEmpty;
+    if (hasGuest) ssids.remove(guest);
+    if (ssids.isEmpty) return null;
     return WifiConfig(
+      guestSsid: hasGuest ? guest : null,
+      guestPassword: hasGuest ? named('wlWpaPsk_wl0v1') : null,
+      guestEnabled: hasGuest && named('wlEnbl_wl0v1') == '1',
+      hidden24: named('wlHide') == '1',
       loadedFromRouter: true,
       ssid24: ssids.first,
       password24: passes.isNotEmpty ? passes.first : null,
@@ -603,12 +718,13 @@ class DzsZnidFtthDriver extends RouterDriver {
   Future<bool> _tryJsonLogin() async {
     final user = profile.username;
     final pass = profile.password;
+    final ju = jsonEncode(user), jp = jsonEncode(pass);
     final attempts = <(String, String, String)>[
-      ('/api/login', 'application/json', '{"username":"$user","password":"$pass"}'),
-      ('/api/auth/login', 'application/json', '{"username":"$user","password":"$pass"}'),
+      ('/api/login', 'application/json', '{"username":$ju,"password":$jp}'),
+      ('/api/auth/login', 'application/json', '{"username":$ju,"password":$jp}'),
       ('/cgi-bin/login.cgi', 'application/x-www-form-urlencoded',
           'username=${Uri.encodeComponent(user)}&password=${Uri.encodeComponent(pass)}'),
-      ('/login.json', 'application/json', '{"user":"$user","pass":"$pass"}'),
+      ('/login.json', 'application/json', '{"user":$ju,"pass":$jp}'),
       ('/GponForm/LoginForm', 'application/x-www-form-urlencoded',
           'XWebPageName=index&username=${Uri.encodeComponent(user)}&password=${Uri.encodeComponent(pass)}'),
       ('/login.cgi', 'application/x-www-form-urlencoded',
@@ -618,7 +734,7 @@ class DzsZnidFtthDriver extends RouterDriver {
       try {
         final res = await _http.post(_uri(path),
             headers: {'Content-Type': type, 'Referer': '$_scheme://${profile.gatewayIp}/'},
-            body: body, timeout: const Duration(seconds: 4));
+            body: body, timeout: const Duration(seconds: 3));
         final lower = res.body.toLowerCase();
         final rejected = lower.contains('incorrect') || lower.contains('invalid') ||
             lower.contains('login fail') || lower.contains('wrong password') ||
@@ -721,7 +837,8 @@ class DzsZnidFtthDriver extends RouterDriver {
       // basic auth; fetchWifiConfig/fetchDevices probe them directly.
       _authHeaders = _basicAuth;
       if (probe.isOk) {
-        return DriverAuthResult(success: true, message: 'Router reachable, probing data endpoints ($_scheme)');
+        return DriverAuthResult(
+            success: true, limited: true, message: 'Router reachable, login not confirmed ($_scheme)');
       }
 
       return DriverAuthResult(
@@ -733,18 +850,49 @@ class DzsZnidFtthDriver extends RouterDriver {
     }
   }
 
+  String? _dhcpEndpoint;
+  String? _wifiEndpoint;
+
+  /// Finds the first page [parse] understands. Pages are asked four at a time
+  /// (one by one took minutes when most of them do not exist on the firmware).
+  Future<({String endpoint, T value})?> _firstUseful<T>(
+      List<String> endpoints, String? known, T? Function(String body) parse) async {
+    Future<({String endpoint, T value})?> ask(String endpoint) async {
+      for (final headers in [
+        _headersFor('GET', endpoint),
+        if (_digestChallenge == null && _authHeaders.isNotEmpty && _authHeaders['Authorization'] != _basicAuth['Authorization'])
+          _basicAuth,
+      ]) {
+        try {
+          final res = await _http.get(_uri(endpoint), headers: headers, timeout: const Duration(seconds: 3));
+          if (!res.isOk || _looksLikeLoginPage(res.body)) continue;
+          final value = parse(res.body);
+          if (value != null) return (endpoint: endpoint, value: value);
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    if (known != null) {
+      final hit = await ask(known);
+      if (hit != null) return hit;
+    }
+    for (var i = 0; i < endpoints.length; i += 4) {
+      final hits = await Future.wait(endpoints.skip(i).take(4).map(ask));
+      final hit = hits.nonNulls.firstOrNull;
+      if (hit != null) return hit;
+    }
+    return null;
+  }
+
   @override
   Future<List<ConnectedDevice>> fetchDevices() async {
-    for (final endpoint in dhcpEndpoints) {
-      try {
-        final res = await _http.get(_uri(endpoint),
-            headers: _headersFor('GET', endpoint), timeout: const Duration(seconds: 4));
-        if (!res.isOk || _looksLikeLoginPage(res.body)) continue;
-        final list = parseDhcpBody(res.body);
-        if (list.isNotEmpty) return await Future.wait(list.map(DeviceNaming.enrich));
-      } catch (_) {}
-    }
-    return LocalLanScanner.scanLocalSubnet(profile.gatewayIp);
+    final hit = await _firstUseful(dhcpEndpoints, _dhcpEndpoint, (body) {
+      final list = parseDhcpBody(body);
+      return list.isEmpty ? null : list;
+    });
+    _dhcpEndpoint = hit?.endpoint;
+    return hit?.value ?? await LocalLanScanner.scanLocalSubnet(profile.gatewayIp);
   }
 
   /// Parse DHCP client tables / JSON: IP + MAC + hostname when the router
@@ -812,91 +960,121 @@ class DzsZnidFtthDriver extends RouterDriver {
 
   @override
   Future<WifiConfig> fetchWifiConfig() async {
-    // Make sure we attempted login at least once (JS firmware has no form).
-    if (_authHeaders.isEmpty && _digestChallenge == null) {
-      try {
-        _scheme = await _http.detectScheme(profile.gatewayIp);
-        await _tryJsonLogin();
-      } catch (_) {}
+    final hit = await _firstUseful(wifiEndpoints, _wifiEndpoint, parseWifiBody);
+    _wifiEndpoint = hit?.endpoint;
+    return hit?.value ?? const WifiConfig(loadedFromRouter: false);
+  }
+
+  Future<RouterHttpResponse> _postForm(String endpoint, Map<String, String> fields) => _http.post(_uri(endpoint),
+      headers: {..._headersFor('POST', endpoint), ..._formHeader}, body: _form(fields));
+
+  /// Returns null when the page is not a readable MAC filter list.
+  Future<({Set<String> macs, String? mode})?> _macFilter() async {
+    const path = '/wlmacflt.cmd?action=view';
+    final res = await _http.get(_uri(path), headers: _headersFor('GET', path));
+    if (!res.isOk || _looksLikeLoginPage(res.body)) return null;
+    return parseMacFilter(res.body);
+  }
+
+  static ({Set<String> macs, String? mode})? parseMacFilter(String body) {
+    if (!RegExp(r'wlflt|macf', caseSensitive: false).hasMatch(body)) return null;
+    final mode = RegExp(r'wlFltMacMode\s*=\s*["\x27]?(\w+)').firstMatch(body)?.group(1)?.toLowerCase();
+    return (macs: extractMacs(body), mode: mode);
+  }
+
+  @override
+  Future<Set<String>?> fetchBlockedMacs() async {
+    try {
+      final f = await _macFilter();
+      if (f == null || f.mode == 'allow') return null;
+      return f.mode == 'disabled' ? <String>{} : f.macs;
+    } catch (_) {
+      return null;
     }
-    for (final endpoint in wifiEndpoints) {
-      for (final headers in [_headersFor('GET', endpoint), _basicAuth]) {
-        try {
-          final res = await _http.get(_uri(endpoint), headers: headers,
-              timeout: const Duration(seconds: 4));
-          if (!res.isOk || _looksLikeLoginPage(res.body)) continue;
-          final parsed = parseWifiBody(res.body);
-          if (parsed != null) return parsed;
-        } catch (_) {}
+  }
+
+  @override
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
+    try {
+      final f = await _macFilter();
+      // In "allow" mode the list is a whitelist: touching it could cut off everyone.
+      if (f?.mode == 'allow') return CommandResult.failed;
+      final m = Uri.encodeComponent(normalizeMac(mac));
+      final path = block ? '/wlmacflt.cmd?action=add&wlFltMacAddr=$m' : '/wlmacflt.cmd?action=remove&rmLst=$m';
+      final res = await _http.get(_uri(path), headers: _headersFor('GET', path));
+      if (res.statusCode == 404) return CommandResult.unsupported;
+      if (!res.isOk || _looksLikeLoginPage(res.body)) return CommandResult.failed;
+      if (block && f?.mode == 'disabled') {
+        const save = '/wlmacflt.cmd?action=save&wlFltMacMode=deny';
+        await _http.get(_uri(save), headers: _headersFor('GET', save));
       }
+      return await verifyBlock(mac, block);
+    } catch (_) {
+      return CommandResult.failed;
     }
-    return const WifiConfig(loadedFromRouter: false);
   }
 
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async {
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async {
     try {
-      final res = await _http.get(
-        _uri('/wlmacflt.cmd?action=${block ? 'add' : 'remove'}&wlFltMacAddr=${Uri.encodeComponent(mac)}'),
-        headers: _headersFor('GET', '/wlmacflt.cmd'),
-      );
-      return res.isOk;
+      final res = await _postForm('/qoscls.cmd',
+          {'action': 'add', 'srcIp': ip, 'rateDown': '${downMbps * 1024}', 'rateUp': '${upMbps * 1024}'});
+      if (res.statusCode == 404) return CommandResult.unsupported;
+      if (!res.isOk || _looksLikeLoginPage(res.body)) return CommandResult.failed;
+      const view = '/qoscls.cmd?action=view';
+      final after = await _http.get(_uri(view), headers: _headersFor('GET', view));
+      return after.isOk && after.body.contains(ip) && after.body.contains('${downMbps * 1024}')
+          ? CommandResult.confirmed
+          : CommandResult.sent;
+    } catch (_) {
+      return CommandResult.failed;
+    }
+  }
+
+  @override
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async {
+    try {
+      var ok = true;
+      Future<void> apply(WifiBandChange c, Map<String, String> target, [String suffix = '']) async {
+        if (c.isEmpty) return;
+        final res = await _postForm('/wlcfg.wl', {
+          ...target,
+          if (c.ssid != null) 'wlSsid$suffix': c.ssid!,
+          if (c.password != null) 'wlWpaPsk$suffix': c.password!,
+          if (c.enabled != null) 'wlEnbl$suffix': c.enabled! ? '1' : '0',
+          if (c.hidden != null) 'wlHide$suffix': c.hidden! ? '1' : '0',
+        });
+        ok = ok && res.isOk && !_looksLikeLoginPage(res.body);
+      }
+
+      await apply(WifiBandChange.guest(current, next), {'wlUnit': '0'}, '_wl0v1');
+      await apply(WifiBandChange.band5(current, next), {'wlUnit': '1'});
+      await apply(WifiBandChange.band24(current, next), {'wlUnit': '0'});
+      return ok;
     } catch (_) {
       return false;
     }
   }
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async {
+  Future<CommandResult> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+    // ZNID web UI is Broadcom-derived; the 5 GHz radio is usually wl1 (wlUnit=1).
     try {
-      final res = await _http.post(
-        _uri('/qoscls.cmd'),
-        headers: {..._headersFor('POST', '/qoscls.cmd'), 'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'action=add&srcIp=$ip&rateDown=${downMbps * 1024}&rateUp=${upMbps * 1024}',
-      );
-      return res.isOk;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<bool> updateWifiConfig(WifiConfig config) async {
-    if (config.ssid24 == null || config.password24 == null) return false;
-    try {
-      final res = await _http.post(
-        _uri('/wlcfg.wl'),
-        headers: {..._headersFor('POST', '/wlcfg.wl'), 'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'wlSsid=${Uri.encodeComponent(config.ssid24!)}&wlWpaPsk=${Uri.encodeComponent(config.password24!)}',
-      );
-      return res.isOk;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
-    // ZNID web UI is Broadcom-derived: wlChannel / wlNChanspec on wlBasicCfg.
-    // 5 GHz radio is usually wl1 (wlUnit=1) when present.
-    try {
-      final unit = is5Ghz ? 1 : 0;
-      final body = 'wlUnit=$unit&wlChannel=$channel&wlAutoChannel=0&wlNmode=auto';
       for (final endpoint in ['/wlBasicCfg.wl', '/wlcfg.wl']) {
-        final res = await _http.post(
-          _uri(endpoint),
-          headers: {..._headersFor('POST', endpoint), 'Content-Type': 'application/x-www-form-urlencoded'},
-          body: body,
-        );
-        if (!res.isOk) continue;
-        final check = await _http.get(_uri('/wlcfg.html'), headers: _headersFor('GET', '/wlcfg.html'));
+        final res = await _postForm(endpoint,
+            {'wlUnit': is5Ghz ? '1' : '0', 'wlChannel': '$channel', 'wlAutoChannel': '0', 'wlNmode': 'auto'});
+        if (!res.isOk || _looksLikeLoginPage(res.body)) continue;
+        final view = '/wlcfg.html${is5Ghz ? '?wlUnit=1' : ''}';
+        final check = await _http.get(_uri(view), headers: _headersFor('GET', view));
         final m = RegExp(r'wlChannel\s*=\s*["\x27]?(\d+)').firstMatch(check.body);
-        if (m != null) return int.tryParse(m.group(1)!) == channel;
-        return true; // accepted, firmware does not echo channel back
+        final shown = int.tryParse(m?.group(1) ?? '');
+        // The page may show the other band's radio, which proves nothing.
+        if (shown == null || (shown > 14) != is5Ghz) return CommandResult.sent;
+        return shown == channel ? CommandResult.confirmed : CommandResult.failed;
       }
-      return false;
+      return CommandResult.failed;
     } catch (_) {
-      return false;
+      return CommandResult.failed;
     }
   }
 
@@ -935,9 +1113,12 @@ class ZteVdslDriver extends RouterDriver {
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: 'action=login&Username=${Uri.encodeComponent(profile.username)}&Password=$passHash',
       );
+      // A wrong password is also answered with HTTP 200; the reason is in the body.
+      final error = RegExp(r'"loginErrMsg"\s*:\s*"([^"]+)"').firstMatch(loginRes.body)?.group(1);
+      final ok = loginRes.isOk && error == null;
       return DriverAuthResult(
-        success: loginRes.isOk,
-        message: loginRes.isOk ? 'Connected to ZTE ZXHN VDSL' : 'Login failed — check credentials',
+        success: ok,
+        message: ok ? 'Connected to ZTE ZXHN VDSL' : 'Login failed — check credentials ${error ?? ''}',
       );
     } catch (_) {
       return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
@@ -958,12 +1139,13 @@ class ZteVdslDriver extends RouterDriver {
           final mac = macM.group(0)!.toUpperCase();
           final ip = ipM.group(0)!;
           final vendor = OuiLookup.lookupVendor(mac);
+          final host = parseInstance(block)['HostName'] ?? '';
           list.add(ConnectedDevice(
             mac: mac,
             ip: ip,
-            hostname: vendor,
+            hostname: host,
             vendor: vendor,
-            category: OuiLookup.inferCategory(vendor, vendor),
+            category: OuiLookup.inferCategory(host, vendor),
             isOnline: true,
             connectionType: 'Wi-Fi',
           ));
@@ -1009,81 +1191,159 @@ class ZteVdslDriver extends RouterDriver {
     }
   }
 
+  static Map<String, String> parseInstance(String block) => {
+        for (final m in RegExp(r'<ParaName>([^<]*)</ParaName>\s*<ParaValue>([^<]*)</ParaValue>').allMatches(block))
+          m.group(1)!: unescapeXml(m.group(2)!),
+      };
+
+  /// SSID instances keyed by access point number (AP1 = 2.4 GHz main,
+  /// AP2 = 2.4 GHz guest, AP5 = 5 GHz main on dual-band ZXHN models).
+  static Map<int, Map<String, String>> parseAccessPoints(String body) {
+    final out = <int, Map<String, String>>{};
+    for (final block in body.split('</Instance>')) {
+      final p = parseInstance(block);
+      if (p.isEmpty) continue;
+      final n = int.tryParse(RegExp(r'AP(\d+)').firstMatch(p['_InstID'] ?? '')?.group(1) ?? '');
+      final key = n ?? (p.containsKey('ESSID') && !out.containsKey(1) ? 1 : null);
+      if (key == null) continue;
+      // The passphrase lives in its own instance under the same AP.
+      final merged = out.putIfAbsent(key, () => {});
+      p.forEach((k, v) => merged.putIfAbsent(k, () => v));
+    }
+    out.removeWhere((_, v) => (v['ESSID'] ?? '').isEmpty);
+    return out;
+  }
+
+  static CommandResult parseReply(RouterHttpResponse res) {
+    if (!res.isOk) return CommandResult.failed;
+    final err = RegExp(r'<IF_ERRORSTR>([^<]*)</IF_ERRORSTR>').firstMatch(res.body)?.group(1);
+    if (err == null) return res.body.contains('SessionTimeout') ? CommandResult.failed : CommandResult.sent;
+    return err.toUpperCase().contains('SUCC') ? CommandResult.confirmed : CommandResult.failed;
+  }
+
+  static const _wlanTag = 'wlan_wlanbasicadconf_lua.lua';
+  static const _macTag = 'accessdev_macfilter_lua.lua';
+
+  Future<RouterHttpResponse> _read(String tag) => _http.get(_uri('/?_type=menuData&_tag=$tag'));
+  Future<CommandResult> _apply(String tag, Map<String, String> fields) async => parseReply(
+      await _http.post(_uri('/?_type=menuData&_tag=$tag'), headers: _formHeader, body: _form(fields)));
+
   @override
   Future<WifiConfig> fetchWifiConfig() async {
     try {
-      final res = await _http.get(_uri('/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua'));
+      final res = await _read(_wlanTag);
       if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
-      String? pickStr(String key) =>
-          RegExp('<ParaName>$key</ParaName><ParaValue>([^<]*)</ParaValue>').firstMatch(res.body)?.group(1);
-      final ssid = pickStr('ESSID');
-      final pass = pickStr('KeyPassphrase');
-      if (ssid == null || ssid.isEmpty) return const WifiConfig(loadedFromRouter: false);
+      final aps = parseAccessPoints(res.body);
+      final main = aps[1], five = aps[5], guest = aps[2];
+      if (main == null) return const WifiConfig(loadedFromRouter: false);
+      bool on(Map<String, String>? a) => a != null && a['Enable'] != '0';
       return WifiConfig(
         loadedFromRouter: true,
-        ssid24: ssid,
-        password24: pass,
-        enabled24: true,
+        ssid24: main['ESSID'],
+        password24: main['KeyPassphrase'],
+        enabled24: on(main),
+        hidden24: main['ESSIDHideEnable'] == '1',
+        ssid5: five?['ESSID'],
+        password5: five?['KeyPassphrase'],
+        enabled5: on(five),
+        guestSsid: guest?['ESSID'],
+        guestPassword: guest?['KeyPassphrase'],
+        guestEnabled: on(guest),
       );
     } catch (_) {
       return const WifiConfig(loadedFromRouter: false);
     }
   }
 
+  Future<List<Map<String, String>>?> _macRules() async {
+    final res = await _read(_macTag);
+    if (!res.isOk || !res.body.contains('ajax_response_xml_root') || res.body.contains('SessionTimeout')) return null;
+    return res.body.split('</Instance>').map(parseInstance).where((p) => extractMacs(p.values.join(' ')).isNotEmpty).toList();
+  }
+
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async {
+  Future<Set<String>?> fetchBlockedMacs() async {
     try {
-      final res = await _http.post(
-        _uri('/?_type=menuData&_tag=accessdev_macfilter_lua.lua'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'IF_ACTION=${block ? 'Apply' : 'Delete'}&MacAddr=${Uri.encodeComponent(mac)}',
-      );
-      return res.isOk;
+      return (await _macRules())?.expand((r) => extractMacs(r.values.join(' '))).toSet();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
+    try {
+      final m = normalizeMac(mac);
+      final rule = (await _macRules())?.where((r) => extractMacs(r.values.join(' ')).contains(m)).firstOrNull;
+      final res = await _apply(_macTag, {
+        'IF_ACTION': block ? 'Apply' : 'Delete',
+        if (rule?['_InstID'] != null) '_InstID': rule!['_InstID']! else if (block) '_InstID': '-1',
+        'MacAddr': m,
+      });
+      return res.accepted ? await verifyBlock(mac, block) : res;
+    } catch (_) {
+      return CommandResult.failed;
+    }
+  }
+
+  @override
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async {
+    try {
+      return await _apply('qos_speed_lua.lua', {
+        'IF_ACTION': 'Apply',
+        'IpAddr': ip,
+        'DownBandWidth': '${downMbps * 1024}',
+        'UpBandWidth': '${upMbps * 1024}',
+      });
+    } catch (_) {
+      return CommandResult.failed;
+    }
+  }
+
+  @override
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async {
+    try {
+      final aps = parseAccessPoints((await _read(_wlanTag)).body);
+      var ok = true;
+      Future<void> apply(int ap, WifiBandChange c) async {
+        if (c.isEmpty) return;
+        if (aps[ap] == null) {
+          ok = false;
+          return;
+        }
+        final res = await _apply(_wlanTag, {
+          'IF_ACTION': 'Apply',
+          if (aps[ap]!['_InstID'] != null) '_InstID': aps[ap]!['_InstID']!,
+          if (c.ssid != null) 'ESSID': c.ssid!,
+          if (c.password != null) 'KeyPassphrase': c.password!,
+          if (c.enabled != null) 'Enable': c.enabled! ? '1' : '0',
+          if (c.hidden != null) 'ESSIDHideEnable': c.hidden! ? '1' : '0',
+        });
+        ok = ok && res.accepted;
+      }
+
+      await apply(2, WifiBandChange.guest(current, next));
+      await apply(5, WifiBandChange.band5(current, next));
+      await apply(1, WifiBandChange.band24(current, next));
+      return ok;
     } catch (_) {
       return false;
     }
   }
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async {
+  Future<CommandResult> setWifiChannel(int channel, {bool is5Ghz = false}) async {
     try {
-      final res = await _http.post(
-        _uri('/?_type=menuData&_tag=qos_speed_lua.lua'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'IF_ACTION=Apply&IpAddr=$ip&DownBandWidth=${downMbps * 1024}&UpBandWidth=${upMbps * 1024}',
-      );
-      return res.isOk;
+      final ap = parseAccessPoints((await _read(_wlanTag)).body)[is5Ghz ? 5 : 1];
+      if (ap == null) return is5Ghz ? CommandResult.unsupported : CommandResult.failed;
+      return await _apply(_wlanTag, {
+        'IF_ACTION': 'Apply',
+        if (ap['_InstID'] != null) '_InstID': ap['_InstID']!,
+        'Channel': '$channel',
+        'AutoChannelEnable': '0',
+      });
     } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<bool> updateWifiConfig(WifiConfig config) async {
-    if (config.ssid24 == null || config.password24 == null) return false;
-    try {
-      final res = await _http.post(
-        _uri('/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'IF_ACTION=Apply&ESSID=${Uri.encodeComponent(config.ssid24!)}&KeyPassphrase=${Uri.encodeComponent(config.password24!)}',
-      );
-      return res.isOk;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
-    try {
-      final res = await _http.post(
-        _uri('/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'IF_ACTION=Apply&Channel=$channel&AutoChannelEnable=0',
-      );
-      return res.isOk;
-    } catch (_) {
-      return false;
+      return CommandResult.failed;
     }
   }
 
@@ -1119,6 +1379,7 @@ class HuaweiVdslDriver extends RouterDriver {
       final res = await _http.get(_uri('/'));
       return DriverAuthResult(
         success: res.isOk,
+        limited: true,
         message: res.isOk ? 'Connected to Huawei VDSL' : 'Cannot connect to Huawei VDSL',
       );
     } catch (_) {
@@ -1141,7 +1402,7 @@ class HuaweiVdslDriver extends RouterDriver {
           return ConnectedDevice(
             mac: mac,
             ip: ip,
-            hostname: host.isNotEmpty ? host : vendor,
+            hostname: host,
             vendor: vendor,
             category: OuiLookup.inferCategory(host, vendor),
             isOnline: e['Active'] == true,
@@ -1160,13 +1421,14 @@ class HuaweiVdslDriver extends RouterDriver {
   Future<WifiConfig> fetchWifiConfig() async => const WifiConfig(loadedFromRouter: false);
 
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async => false;
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async => CommandResult.unsupported;
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async =>
+      CommandResult.unsupported;
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async => false;
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async => false;
 
   @override
   Future<bool> reboot() async {
@@ -1193,7 +1455,7 @@ class HuaweiHilinkDriver extends RouterDriver {
 
   String _extractXml(String xml, String tag) {
     final m = RegExp('<$tag>([^<]*)</$tag>').firstMatch(xml);
-    return m?.group(1)?.trim() ?? '';
+    return unescapeXml(m?.group(1)?.trim() ?? '');
   }
 
   Future<void> _refreshSession() async {
@@ -1259,7 +1521,7 @@ class HuaweiHilinkDriver extends RouterDriver {
         list.add(ConnectedDevice(
           mac: mac,
           ip: ip,
-          hostname: host.isNotEmpty ? host : vendor,
+          hostname: host,
           vendor: vendor,
           category: OuiLookup.inferCategory(host, vendor),
           isOnline: true,
@@ -1309,6 +1571,7 @@ class HuaweiHilinkDriver extends RouterDriver {
         ssid24: ssid,
         password24: pass.isNotEmpty ? pass : null,
         enabled24: _extractXml(res.body, 'WifiEnable') != '0',
+        hidden24: _extractXml(res.body, 'WifiHide') == '1',
       );
     } catch (_) {
       return const WifiConfig(loadedFromRouter: false);
@@ -1340,52 +1603,108 @@ class HuaweiHilinkDriver extends RouterDriver {
     }
   }
 
-  @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async {
-    try {
-      await _refreshSession();
-      final res = await _http.post(
-        _uri('/api/wlan/multi-macfilter-settings'),
+  static const _macPath = '/api/wlan/multi-macfilter-settings';
+
+  Future<bool> _postXml(String path, String inner) async {
+    await _refreshSession();
+    final res = await _http.post(_uri(path),
         headers: {'__RequestVerificationToken': _csrfToken},
-        body: '<?xml version="1.0" encoding="UTF-8"?><request><Ssids><Ssid><WifiMacFilterStatus>${block ? 2 : 0}</WifiMacFilterStatus><WifiMacFilterMac0>$mac</WifiMacFilterMac0></Ssid></Ssids></request>',
-      );
-      return res.body.contains('OK');
+        body: '<?xml version="1.0" encoding="UTF-8"?><request>$inner</request>');
+    return res.body.contains('<response>OK</response>');
+  }
+
+  /// Per-SSID filter blocks: status (0 off, 1 whitelist, 2 blacklist) + MACs.
+  static List<({String index, int status, List<String> macs})> parseMacFilter(String xml) => [
+        for (final m in RegExp(r'<Ssid>(.*?)</Ssid>', dotAll: true).allMatches(xml))
+          (
+            index: RegExp(r'<Index>(\d+)</Index>').firstMatch(m.group(1)!)?.group(1) ?? '0',
+            status: int.tryParse(
+                    RegExp(r'<WifiMacFilterStatus>(\d+)').firstMatch(m.group(1)!)?.group(1) ?? '') ??
+                0,
+            macs: extractMacs(m.group(1)!).toList(),
+          ),
+      ];
+
+  /// Rewrites the whole filter with [mac] added or removed, keeping every
+  /// other blocked device. Null when the change would be unsafe or not fit.
+  static String? buildMacFilter(
+      List<({String index, int status, List<String> macs})> current, String mac, bool block) {
+    final blocks = current.isEmpty ? [(index: '0', status: 0, macs: <String>[])] : current;
+    if (blocks.any((b) => b.status == 1)) return null;
+    final out = StringBuffer('<Ssids>');
+    for (final b in blocks) {
+      final macs = [...(b.status == 2 ? b.macs : const <String>[])]..remove(mac);
+      if (block) macs.add(mac);
+      if (macs.length > 10) return null;
+      out.write('<Ssid><Index>${b.index}</Index><WifiMacFilterStatus>${macs.isEmpty ? 0 : 2}</WifiMacFilterStatus>');
+      for (var i = 0; i < 10; i++) {
+        out.write('<WifiMacFilterMac$i>${i < macs.length ? macs[i] : ''}</WifiMacFilterMac$i>');
+      }
+      out.write('</Ssid>');
+    }
+    out.write('</Ssids>');
+    return out.toString();
+  }
+
+  @override
+  Future<Set<String>?> fetchBlockedMacs() async {
+    try {
+      final res = await _http.get(_uri(_macPath));
+      if (!res.isOk || res.body.contains('<error>')) return null;
+      final blocks = parseMacFilter(res.body);
+      if (blocks.isEmpty || blocks.any((b) => b.status == 1)) return null;
+      return blocks.where((b) => b.status == 2).expand((b) => b.macs).toSet();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
+    try {
+      final res = await _http.get(_uri(_macPath));
+      // Without the current list a write would erase other blocked devices.
+      if (!res.isOk || res.body.contains('<error>')) return CommandResult.failed;
+      final xml = buildMacFilter(parseMacFilter(res.body), normalizeMac(mac), block);
+      if (xml == null || !await _postXml(_macPath, xml)) return CommandResult.failed;
+      return await verifyBlock(mac, block);
+    } catch (_) {
+      return CommandResult.failed;
+    }
+  }
+
+  @override
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async =>
+      CommandResult.unsupported;
+
+  @override
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async {
+    final c = WifiBandChange.band24(current, next);
+    if (c.isEmpty) return true;
+    try {
+      return await _postXml(
+          '/api/wlan/basic-settings',
+          '<WifiSsid>${escapeXml(next.ssid24 ?? '')}</WifiSsid>'
+          '${next.password24 != null ? '<WifiWpapsk>${escapeXml(next.password24!)}</WifiWpapsk>' : ''}'
+          '<WifiHide>${next.hidden24 ? 1 : 0}</WifiHide>'
+          '<WifiEnable>${next.enabled24 ? 1 : 0}</WifiEnable>');
     } catch (_) {
       return false;
     }
   }
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
-
-  @override
-  Future<bool> updateWifiConfig(WifiConfig config) async {
-    if (config.ssid24 == null || config.password24 == null) return false;
+  Future<CommandResult> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+    if (is5Ghz) return CommandResult.unsupported;
     try {
-      await _refreshSession();
-      final res = await _http.post(
-        _uri('/api/wlan/basic-settings'),
-        headers: {'__RequestVerificationToken': _csrfToken},
-        body: '<?xml version="1.0" encoding="UTF-8"?><request><WifiSsid>${config.ssid24}</WifiSsid><WifiWpapsk>${config.password24}</WifiWpapsk><WifiEnable>${config.enabled24 ? 1 : 0}</WifiEnable></request>',
-      );
-      return res.body.contains('OK');
+      final ok = await _postXml('/api/wlan/basic-settings',
+          '<WifiChannel>$channel</WifiChannel><WifiAutoChannel>0</WifiAutoChannel>');
+      if (!ok) return CommandResult.failed;
+      final shown = _extractXml((await _http.get(_uri('/api/wlan/basic-settings'))).body, 'WifiChannel');
+      if (shown.isEmpty) return CommandResult.sent;
+      return shown == '$channel' ? CommandResult.confirmed : CommandResult.failed;
     } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
-    try {
-      await _refreshSession();
-      final res = await _http.post(
-        _uri('/api/wlan/basic-settings'),
-        headers: {'__RequestVerificationToken': _csrfToken},
-        body: '<?xml version="1.0" encoding="UTF-8"?><request><WifiChannel>$channel</WifiChannel><WifiAutoChannel>0</WifiAutoChannel></request>',
-      );
-      return res.body.contains('OK');
-    } catch (_) {
-      return false;
+      return CommandResult.failed;
     }
   }
 
@@ -1456,7 +1775,7 @@ class Zte5gDriver extends RouterDriver {
           return ConnectedDevice(
             mac: mac,
             ip: ip,
-            hostname: host.isNotEmpty ? host : vendor,
+            hostname: host,
             vendor: vendor,
             category: OuiLookup.inferCategory(host, vendor),
             isOnline: true,
@@ -1524,59 +1843,99 @@ class Zte5gDriver extends RouterDriver {
     }
   }
 
-  @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async {
-    try {
-      final res = await _http.post(
+  Future<RouterHttpResponse> _goform(Map<String, String> fields) => _http.post(
         _uri('/goform/goform_set_cmd_process'),
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Referer': 'http://${profile.gatewayIp}/index.html',
-        },
-        body: 'isTest=false&goformId=ACL_SET&acl_mode=${block ? 'black' : 'disable'}&mac_list=$mac',
+        headers: {..._formHeader, 'Referer': 'http://${profile.gatewayIp}/index.html'},
+        body: _form({'isTest': 'false', ...fields}),
       );
-      return res.isOk;
+
+  static bool _success(RouterHttpResponse r) => r.isOk && r.body.contains('"result":"success"');
+
+  Future<({String mode, Set<String> macs})?> _acl() async {
+    final res = await _http.get(
+      _uri('/goform/goform_get_cmd_process?isTest=false&cmd=ACL_mode,wifi_mac_black_list&multi_data=1'),
+      headers: {'Referer': 'http://${profile.gatewayIp}/index.html'},
+    );
+    if (!res.isOk) return null;
+    final d = jsonDecode(res.body);
+    if (d is! Map || !d.containsKey('wifi_mac_black_list')) return null;
+    return (mode: '${d['ACL_mode'] ?? ''}', macs: extractMacs('${d['wifi_mac_black_list']}'));
+  }
+
+  @override
+  Future<Set<String>?> fetchBlockedMacs() async {
+    try {
+      final acl = await _acl();
+      if (acl == null || acl.mode == '1') return null;
+      return acl.mode == '0' ? <String>{} : acl.macs;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
+    try {
+      final acl = await _acl();
+      // Unreadable list or whitelist mode: writing would affect other devices.
+      if (acl == null || acl.mode == '1') return CommandResult.failed;
+      final macs = {...acl.macs}..remove(normalizeMac(mac));
+      if (block) macs.add(normalizeMac(mac));
+      final res = await _goform({
+        'goformId': 'WIFI_MAC_FILTER',
+        'ACL_mode': macs.isEmpty ? '0' : '2',
+        'macFilteringMode': macs.isEmpty ? '0' : '2',
+        'wifi_mac_black_list': macs.map((m) => '$m;').join(),
+      });
+      return _success(res) ? await verifyBlock(mac, block) : CommandResult.failed;
+    } catch (_) {
+      return CommandResult.failed;
+    }
+  }
+
+  @override
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async =>
+      CommandResult.unsupported;
+
+  @override
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async {
+    try {
+      var ok = true;
+      final c5 = WifiBandChange.band5(current, next);
+      if (!c5.isEmpty) {
+        ok = _success(await _goform({
+          'goformId': 'SET_WIFI_SSID2_SETTINGS',
+          'm_ssid_enable': next.enabled5 ? '1' : '0',
+          'm_SSID': next.ssid5 ?? '',
+          if (next.password5 != null) 'm_WPAPSK1': base64Encode(utf8.encode(next.password5!)),
+        }));
+      }
+      final c = WifiBandChange.band24(current, next);
+      if (!c.isEmpty) {
+        final res = await _goform({
+          'goformId': 'SET_WIFI_INFO',
+          'ssid': next.ssid24 ?? '',
+          'broadcastSsidEnabled': next.hidden24 ? '1' : '0',
+          if (next.password24 != null) 'WPAPSK1': next.password24!,
+          'security_mode': 'WPA2PSK',
+          'cipher': '1',
+          'show_qrcode_flag': '0',
+        });
+        ok = _success(res) && ok;
+      }
+      return ok;
     } catch (_) {
       return false;
     }
   }
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
-
-  @override
-  Future<bool> updateWifiConfig(WifiConfig config) async {
-    if (config.ssid24 == null || config.password24 == null) return false;
+  Future<CommandResult> setWifiChannel(int channel, {bool is5Ghz = false}) async {
     try {
-      final res = await _http.post(
-        _uri('/goform/goform_set_cmd_process'),
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Referer': 'http://${profile.gatewayIp}/index.html',
-        },
-        body: 'isTest=false&goformId=SET_WIFI_INFO&ssid=${Uri.encodeComponent(config.ssid24!)}'
-            '&WPAPSK1=${Uri.encodeComponent(config.password24!)}&security_mode=WPA2PSK&cipher=1&show_qrcode_flag=0',
-      );
-      return res.isOk && res.body.contains('"result":"success"');
+      final res = await _goform({'goformId': 'SET_WIFI_INFO', is5Ghz ? 'm_channel' : 'channel': '$channel'});
+      return _success(res) ? CommandResult.sent : CommandResult.failed;
     } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
-    try {
-      final res = await _http.post(
-        _uri('/goform/goform_set_cmd_process'),
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Referer': 'http://${profile.gatewayIp}/index.html',
-        },
-        body: 'isTest=false&goformId=SET_WIFI_INFO&${is5Ghz ? 'm_channel' : 'channel'}=$channel',
-      );
-      return res.isOk && res.body.contains('"result":"success"');
-    } catch (_) {
-      return false;
+      return CommandResult.failed;
     }
   }
 
@@ -1613,6 +1972,7 @@ class TpLinkDriver extends RouterDriver {
       final res = await _http.get(Uri.parse('http://${profile.gatewayIp}/'));
       return DriverAuthResult(
         success: res.isOk,
+        limited: true,
         message: res.isOk ? 'Connected to TP-Link Router' : 'Cannot reach TP-Link router',
       );
     } catch (_) {
@@ -1630,13 +1990,14 @@ class TpLinkDriver extends RouterDriver {
   Future<WifiConfig> fetchWifiConfig() async => const WifiConfig(loadedFromRouter: false);
 
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async => false;
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async => CommandResult.unsupported;
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async =>
+      CommandResult.unsupported;
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async => false;
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async => false;
 
   @override
   Future<bool> reboot() async => false;
@@ -1651,7 +2012,7 @@ class GenericLanDriver extends RouterDriver {
 
   @override
   Future<DriverAuthResult> connect() async {
-    return DriverAuthResult(success: true, message: 'LAN Scanner ready on ${profile.gatewayIp}');
+    return DriverAuthResult(success: true, limited: true, message: 'LAN Scanner ready on ${profile.gatewayIp}');
   }
 
   @override
@@ -1664,13 +2025,14 @@ class GenericLanDriver extends RouterDriver {
   Future<WifiConfig> fetchWifiConfig() async => const WifiConfig(loadedFromRouter: false);
 
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async => false;
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async => CommandResult.unsupported;
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async =>
+      CommandResult.unsupported;
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async => false;
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async => false;
 
   @override
   Future<bool> reboot() async => false;
@@ -1694,7 +2056,6 @@ class DemoRouterDriver extends RouterDriver {
       guestSsid: 'Demo_Guest',
       guestPassword: 'Guest2026',
       guestEnabled: true,
-      guestSpeedLimitMbps: 10,
     );
 
     _devices = [
@@ -1738,6 +2099,26 @@ class DemoRouterDriver extends RouterDriver {
         currentUpMbps: 1.1,
         connectionType: 'Wi-Fi 2.4GHz',
       ),
+      const ConnectedDevice(
+        mac: 'A8:23:FE:10:7C:52',
+        ip: '192.168.100.23',
+        hostname: 'LGwebOSTV',
+        vendor: 'LG Smart TV',
+        category: DeviceCategory.tv,
+        currentDownMbps: 12.7,
+        currentUpMbps: 0.4,
+        connectionType: 'Wi-Fi 5GHz',
+      ),
+      const ConnectedDevice(
+        mac: '3C:A9:F4:5D:20:9B',
+        ip: '192.168.100.31',
+        hostname: 'DESKTOP-DEMO',
+        vendor: 'Intel',
+        category: DeviceCategory.laptop,
+        currentDownMbps: 3.1,
+        currentUpMbps: 0.9,
+        connectionType: 'Wi-Fi 5GHz',
+      ),
     ];
   }
 
@@ -1775,27 +2156,31 @@ class DemoRouterDriver extends RouterDriver {
   Future<WifiConfig> fetchWifiConfig() async => _wifi;
 
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async {
+  Future<Set<String>?> fetchBlockedMacs() async =>
+      _devices.where((d) => d.isBlocked).map((d) => d.mac).toSet();
+
+  @override
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
     _devices = _devices.map((d) => d.mac == mac ? d.copyWith(isBlocked: block) : d).toList();
-    return true;
+    return CommandResult.confirmed;
   }
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async {
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async {
     _devices = _devices
         .map((d) => d.mac == mac ? d.copyWith(downloadLimitMbps: downMbps, uploadLimitMbps: upMbps) : d)
         .toList();
+    return CommandResult.confirmed;
+  }
+
+  @override
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async {
+    _wifi = next.copyWith(loadedFromRouter: true);
     return true;
   }
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async {
-    _wifi = config.copyWith(loadedFromRouter: true);
-    return true;
-  }
-
-  @override
-  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async => true;
+  Future<CommandResult> setWifiChannel(int channel, {bool is5Ghz = false}) async => CommandResult.confirmed;
 
   @override
   Future<bool> reboot() async => true;

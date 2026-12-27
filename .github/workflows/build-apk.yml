@@ -2,7 +2,8 @@ name: Build & Publish NetMaster APK
 
 on:
   push:
-    branches: [ main ]
+    # main publishes to users; other branches only build a test APK artifact.
+    branches: [ main, 'claude/**' ]
   workflow_dispatch:
 
 permissions:
@@ -53,6 +54,8 @@ jobs:
         run: |
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk dist/NetBig-latest.apk
+          # Old links and old app versions still ask for the previous name.
+          cp dist/NetBig-latest.apk dist/NetMaster-latest.apk
 
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v4
@@ -61,6 +64,7 @@ jobs:
           path: dist/NetBig-latest.apk
 
       - name: Publish / Update Latest GitHub Release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -69,10 +73,10 @@ jobs:
           DATE_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
           NOTES="Automatic release build **v$APP_VER** from commit \`$COMMIT_SHORT\` ($DATE_UTC). Download **NetBig-latest.apk** directly to your Android phone."
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest dist/NetBig-latest.apk --clobber
+            gh release upload latest dist/NetBig-latest.apk dist/NetMaster-latest.apk --clobber
             gh release edit latest --title "NetBig v$APP_VER ($COMMIT_SHORT)" --notes "$NOTES"
           else
-            gh release create latest dist/NetBig-latest.apk \
+            gh release create latest dist/NetBig-latest.apk dist/NetMaster-latest.apk \
               --title "NetBig v$APP_VER ($COMMIT_SHORT)" \
               --notes "$NOTES"
           fi

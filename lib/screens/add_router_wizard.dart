@@ -292,7 +292,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
     final isAr = widget.state.isArabic;
 
     return Scaffold(
-      backgroundColor: AppColors.surface,
+      backgroundColor: context.c.card,
       appBar: AppBar(
         leading: _step > 0
             ? IconButton(
@@ -307,7 +307,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                 : null),
         title: Text(
           isAr ? 'الخطوة ${_step + 1} من 4' : 'Step ${_step + 1} of 4',
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.textMuted),
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: context.c.ink3),
         ),
         actions: [
           if (!widget.canCancel)
@@ -324,8 +324,8 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
             LinearProgressIndicator(
               value: (_step + 1) / 4,
               minHeight: 3,
-              backgroundColor: AppColors.background,
-              color: AppColors.primary,
+              backgroundColor: context.c.line,
+              color: context.c.accent,
             ),
             Expanded(
               child: switch (_step) {
@@ -350,7 +350,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
           padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
           child: Text(
             isAr ? 'اختر شكل راوترك' : 'Choose your router',
-            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: context.c.ink),
           ),
         ),
         Padding(
@@ -376,7 +376,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
             itemCount: _routerOptions.length,
-            separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.border),
+            separatorBuilder: (_, __) => Divider(height: 1, color: context.c.line),
             itemBuilder: (context, index) {
               final opt = _routerOptions[index];
               final isSelected = opt.type == _selected.type;
@@ -390,7 +390,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
                   decoration: BoxDecoration(
-                    color: isSelected ? AppColors.primary.withValues(alpha: 0.06) : Colors.transparent,
+                    color: isSelected ? context.c.accent.withValues(alpha: 0.06) : Colors.transparent,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Row(
@@ -409,10 +409,10 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                           children: [
                             Text(
                               isAr ? opt.titleAr : opt.titleEn,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 16.5,
                                 fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
+                                color: context.c.ink,
                               ),
                             ),
                             const SizedBox(height: 4),
@@ -424,7 +424,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                         ),
                       ),
                       if (isSelected)
-                        const Icon(Icons.check_circle_rounded, color: AppColors.primary, size: 24),
+                        Icon(Icons.check_circle_rounded, color: context.c.accent, size: 24),
                     ],
                   ),
                 ),
@@ -450,7 +450,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                   onPressed: widget.state.enableDemoMode,
                   child: Text(
                     isAr ? 'أو جرّب التطبيق بوضع تجريبي' : 'Or try Demo Mode',
-                    style: const TextStyle(color: AppColors.textMuted),
+                    style: TextStyle(color: context.c.ink3),
                   ),
                 ),
               ],
@@ -470,7 +470,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
         children: [
           Text(
             isAr ? 'اتصل بشبكة الواي فاي' : 'Connect to router Wi-Fi',
-            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: context.c.ink),
           ),
           const SizedBox(height: 12),
           Text(
@@ -487,14 +487,14 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(
-                  color: AppColors.successBg,
+                  color: context.c.ok.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
                   isAr
                       ? 'تم اكتشاف عنوان الراوتر تلقائياً: $_detectedGateway'
                       : 'Auto-detected router gateway: $_detectedGateway',
-                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.success),
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: context.c.ok),
                 ),
               ),
             ),
@@ -525,7 +525,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
         children: [
           Text(
             isAr ? 'أدخل بيانات الدخول' : 'Enter login details',
-            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: context.c.ink),
           ),
           const SizedBox(height: 10),
           Text(
@@ -571,7 +571,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                         onPressed: () => setState(() => _showGatewayField = !_showGatewayField),
                         child: Text(
                           isAr ? 'عنوان الراوتر (${_gatewayCtrl.text})' : 'Gateway (${_gatewayCtrl.text})',
-                          style: const TextStyle(color: AppColors.textMuted),
+                          style: TextStyle(color: context.c.ink3),
                         ),
                       ),
                     ],
@@ -614,7 +614,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
             _isConnecting
                 ? (isAr ? 'جاري الاتصال بالراوتر...' : 'Connecting to router...')
                 : (_friendlyError ?? ''),
-            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: context.c.ink),
           ),
           const SizedBox(height: 14),
           if (_isConnecting) ...[
@@ -640,13 +640,13 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                   _showDiagnostic
                       ? (isAr ? 'إخفاء التفاصيل التقنية' : 'Hide technical details')
                       : (isAr ? 'عرض التفاصيل التقنية' : 'Show technical details'),
-                  style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
+                  style: TextStyle(color: context.c.ink3, fontSize: 13),
                 ),
               ),
               if (_showDiagnostic)
                 SelectableText(
                   _technicalDiagnostic!,
-                  style: const TextStyle(fontSize: 12.5, color: AppColors.textMuted, fontFamily: 'monospace'),
+                  style: TextStyle(fontSize: 12.5, color: context.c.ink3, fontFamily: 'monospace'),
                 ),
             ],
             const Spacer(),
@@ -673,7 +673,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                 onPressed: _saveAnyway,
                 child: Text(
                   isAr ? 'حفظ الراوتر والدخول لفحص الشبكة على أي حال' : 'Save & continue anyway',
-                  style: const TextStyle(color: AppColors.textMuted),
+                  style: TextStyle(color: context.c.ink3),
                 ),
               ),
             ),

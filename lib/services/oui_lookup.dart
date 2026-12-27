@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart' show AssetBundle, rootBundle;
+
 import '../models/router_models.dart';
 
 class OuiLookup {
@@ -83,57 +85,67 @@ class OuiLookup {
     '74:C2:46': 'Amazon',
   };
 
-  static String lookupVendor(String mac) {
-    final clean = mac.toUpperCase().replaceAll('-', ':');
-    if (clean.length < 8) return 'Unknown Vendor';
-    final prefix = clean.substring(0, 8);
-    return _vendors[prefix] ?? 'Unknown Device';
+  static Map<String, String> _registry = const {};
+
+  /// Loads the bundled maker list (consumer brands from the public IEEE
+  /// registry): one line per brand, "name<TAB>AABBCCDDEEFF...".
+  static Future<void> load({AssetBundle? bundle}) async {
+    if (_registry.isNotEmpty) return;
+    try {
+      _registry = parseRegistry(await (bundle ?? rootBundle).loadString('assets/data/oui.txt'));
+    } catch (_) {}
   }
 
+  static Map<String, String> parseRegistry(String text) {
+    final out = <String, String>{};
+    for (final line in text.split('\n')) {
+      final tab = line.indexOf('\t');
+      if (tab < 0) continue;
+      final name = line.substring(0, tab);
+      for (var i = tab + 1; i + 6 <= line.length; i += 6) {
+        out[line.substring(i, i + 6)] = name;
+      }
+    }
+    return out;
+  }
+
+  /// Maker name, or an empty string when unknown.
+  static String lookupVendor(String mac) {
+    final clean = mac.toUpperCase().replaceAll('-', ':');
+    if (clean.length < 8) return '';
+    final prefix = clean.substring(0, 8);
+    return _vendors[prefix] ?? _registry[prefix.replaceAll(':', '')] ?? '';
+  }
+
+  static final _kinds = <(DeviceCategory, RegExp)>[
+    (DeviceCategory.console, RegExp(r'playstation|\bps[345]\b|xbox|nintendo')),
+    (
+      DeviceCategory.tv,
+      RegExp(r'\btv\b|tv$|\[tv\]|webos|bravia|roku|chromecast|shield|firetv|fire tv|aft[a-z]{1,3}\b|mediarenderer|tizen|androidtv|receiver')
+    ),
+    (DeviceCategory.tablet, RegExp(r'ipad|tablet|galaxy.?tab|matepad|\bsm-[tx]\d')),
+    (
+      DeviceCategory.laptop,
+      RegExp(r'macbook|imac|mac.?mini|laptop|desktop|thinkpad|matebook|windows|\bpc\b|-pc\b|\bdell\b|\bhp\b|lenovo|asus|acer|\bmsi\b|gigabyte|\bintel\b|azurewave|liteon|hon hai|realtek|microsoft')
+    ),
+    (
+      DeviceCategory.iot,
+      RegExp(r'espressif|\besp[_-]?\d*|camera|\bcam\b|ipcam|echo|alexa|tuya|raspberry|printer|sonos|bose|\bhue\b|smart|midea|gree\b|haier|nest\b|homepod|garmin|fitbit|watch|bulb|plug')
+    ),
+    (
+      DeviceCategory.phone,
+      RegExp(r'iphone|galaxy|pixel|redmi|\bpoco\b|xiaomi|oppo|vivo|realme|oneplus|android|honor|infinix|tecno|motorola|nokia|phone|\bsm-[a-s]\d|huawei|samsung|apple')
+    ),
+  ];
+
   static DeviceCategory inferCategory(String hostname, String vendor) {
-    final text = '${hostname.toLowerCase()} ${vendor.toLowerCase()}';
-    if (text.contains('iphone') ||
-        text.contains('galaxy') ||
-        text.contains('pixel') ||
-        text.contains('xiaomi') ||
-        text.contains('redmi') ||
-        text.contains('oppo') ||
-        text.contains('realme') ||
-        text.contains('android') ||
-        text.contains('huawei') && !text.contains('matebook')) {
-      return DeviceCategory.phone;
+    // What the device calls itself wins over what its maker usually sells.
+    for (final text in [hostname.toLowerCase().replaceAll('_', ' '), vendor.toLowerCase()]) {
+      if (text.trim().isEmpty) continue;
+      for (final (kind, pattern) in _kinds) {
+        if (pattern.hasMatch(text.trim())) return kind;
+      }
     }
-    if (text.contains('ipad') || text.contains('tab')) {
-      return DeviceCategory.tablet;
-    }
-    if (text.contains('macbook') ||
-        text.contains('laptop') ||
-        text.contains('desktop') ||
-        text.contains('pc') ||
-        text.contains('dell') ||
-        text.contains('hp') ||
-        text.contains('lenovo') ||
-        text.contains('asus') ||
-        text.contains('intel') ||
-        text.contains('msi')) {
-      return DeviceCategory.laptop;
-    }
-    if (text.contains('tv') || text.contains('lg') || text.contains('bravia') || text.contains('roku') || text.contains('chromecast')) {
-      return DeviceCategory.tv;
-    }
-    if (text.contains('playstation') || text.contains('ps5') || text.contains('ps4') || text.contains('xbox') || text.contains('nintendo')) {
-      return DeviceCategory.console;
-    }
-    if (text.contains('espressif') ||
-        text.contains('esp') ||
-        text.contains('cam') ||
-        text.contains('echo') ||
-        text.contains('smart') ||
-        text.contains('tuya') ||
-        text.contains('raspberry')) {
-      return DeviceCategory.iot;
-    }
-    if (vendor == 'Apple' || vendor == 'Samsung') return DeviceCategory.phone;
     return DeviceCategory.unknown;
   }
 }

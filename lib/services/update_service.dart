@@ -22,7 +22,7 @@ class AppUpdateInfo {
 class AppUpdateService {
   /// Fallback only, kept in sync with pubspec; the real installed version
   /// is read from the platform so the update check can never loop.
-  static const String currentVersion = '1.0.9';
+  static const String currentVersion = '1.1.0';
   static String? _installedVersion;
 
   static Future<String> installedVersion() async {
@@ -53,14 +53,7 @@ class AppUpdateService {
       final body = data['body'] as String? ?? '';
       final assets = data['assets'] as List? ?? [];
 
-      String? apkUrl;
-      for (final a in assets) {
-        final name = (a['name'] as String? ?? '').toLowerCase();
-        if (name.endsWith('.apk')) {
-          apkUrl = a['browser_download_url'] as String?;
-          break;
-        }
-      }
+      final apkUrl = pickApkUrl(assets);
       if (apkUrl == null) return null;
 
       final verMatch = RegExp(r'v?(\d+\.\d+\.\d+)').firstMatch('$title $body');
@@ -75,6 +68,15 @@ class AppUpdateService {
         );
       }
     } catch (_) {}
+    return null;
+  }
+
+  /// The release also carries an APK under the app's old name; always take
+  /// the one published for this version, not whichever is listed first.
+  static String? pickApkUrl(List assets) {
+    for (final a in assets) {
+      if (a['name'] == 'NetBig-latest.apk') return a['browser_download_url'] as String?;
+    }
     return null;
   }
 

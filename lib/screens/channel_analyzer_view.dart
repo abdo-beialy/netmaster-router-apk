@@ -2,22 +2,23 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../models/router_models.dart';
 import '../services/app_state.dart';
 import '../services/wifi_channel_analyzer.dart';
 import '../theme/app_theme.dart';
+import '../widgets/ui.dart';
 import 'admin_webview_screen.dart';
+import 'devices_screen.dart' show commandMessage;
 
 /// Real Wi-Fi Analyzer Channel Curve Graph (2.4 GHz & 5 GHz) with Switch Channel control.
 class ChannelAnalyzerView extends StatefulWidget {
-  final bool isArabic;
-  final AppState? state;
+  final AppState state;
   final ChannelAnalysisReport? initialReport;
   final bool initialIs5Ghz;
 
   const ChannelAnalyzerView({
     super.key,
-    required this.isArabic,
-    this.state,
+    required this.state,
     this.initialReport,
     this.initialIs5Ghz = false,
   });
@@ -51,56 +52,36 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
     setState(() {
       _scanning = false;
       _report = res;
-      _selectedChannel = _is5Ghz ? res.bestChannel5 : res.bestChannel24;
+      _selectedChannel = null;
     });
   }
 
   Future<void> _applySelectedChannel(int targetChannel) async {
-    final st = widget.state;
-    if (st == null) return;
     setState(() => _applyingChannel = true);
-    final ok = await st.changeWifiChannel(targetChannel, is5Ghz: _is5Ghz);
+    final r = await widget.state.changeWifiChannel(targetChannel, is5Ghz: _is5Ghz);
     if (!mounted) return;
     setState(() => _applyingChannel = false);
 
-    final isAr = widget.isArabic;
-    if (ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isAr ? 'تم إرسال أمر نقل الراوتر إلى القناة $targetChannel' : 'Sent command to switch to Channel $targetChannel',
-          ),
-        ),
-      );
-    } else {
-      final profile = st.activeProfile;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isAr
-                ? 'راوترك لا يسمح بتغيير القناة تلقائياً — يمكنك تغييرها من صفحة الراوتر الرسمية'
-                : 'Router rejected automatic channel change — you can change it in the Official Admin Panel',
-          ),
-          action: profile != null
-              ? SnackBarAction(
-                  label: isAr ? 'فتح الصفحة' : 'Open',
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => AdminWebViewScreen(profile: profile, isArabic: isAr),
-                      ),
-                    );
-                  },
-                )
-              : null,
-        ),
-      );
-    }
+    final t = widget.state.t;
+    final profile = widget.state.activeProfile;
+    toast(
+      context,
+      commandMessage(widget.state, r, done: t('الراوتر بقى على القناة $targetChannel', 'The router is now on channel $targetChannel')),
+      action: r.accepted || profile == null
+          ? null
+          : SnackBarAction(
+              label: t('صفحة الراوتر', 'Router page'),
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => AdminWebViewScreen(profile: profile, isArabic: widget.state.isArabic))),
+            ),
+    );
+    if (r.accepted) _runScan();
   }
 
   @override
   Widget build(BuildContext context) {
-    final isAr = widget.isArabic;
+    final isAr = widget.state.isArabic;
+    final t = widget.state.t;
 
     if (_scanning) {
       return Center(
@@ -134,7 +115,7 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
               isPerm
                   ? (isAr ? 'نحتاج إذن الموقع لفحص قنوات الواي فاي' : 'Location permission needed to scan Wi-Fi')
                   : (isAr ? 'تعذر فحص قنوات الواي فاي حالياً' : 'Could not scan Wi-Fi channels'),
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 12),
             Text(
@@ -163,264 +144,140 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
 
     final bestChannel = _is5Ghz ? report.bestChannel5 : report.bestChannel24;
     final currentChannel = _is5Ghz ? report.currentChannel5 : report.currentChannel24;
-    final alreadyClean = currentChannel != null && currentChannel == bestChannel;
-    final visibleNetworks = report.networks.where((n) => n.is5Ghz == _is5Ghz).toList();
-    final selectableChannels = _is5Ghz ? const [36, 40, 44, 48, 149, 153, 157, 161] : const [1, 6, 11];
-    final activeChoice = _selectedChannel != null && selectableChannels.contains(_selectedChannel)
-        ? _selectedChannel!
-        : (selectableChannels.contains(bestChannel) ? bestChannel : selectableChannels.first);
+    final scores = {for (final s in _is5Ghz ? report.channels5 : report.channels24) s.channel: s.interferenceScore};
+    final stay = currentChannel != null && currentChannel == bestChannel;
+    final networks = report.networks.where((n) => n.is5Ghz == _is5Ghz).toList();
+    final choices = _is5Ghz ? WifiChannelAnalyzer.channels5List : WifiChannelAnalyzer.preferred24Channels;
+    final choice = choices.contains(_selectedChannel) ? _selectedChannel! : (choices.contains(bestChannel) ? bestChannel : null);
+    final c = context.c;
+    final canSwitch = widget.state.activeProfile?.type.supportsChannelSwitch ?? false;
 
     return ListView(
-      padding: EdgeInsets.zero,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
       children: [
-        // Band selector (2.4 GHz / 5 GHz) + Clean status header
-        Container(
-          color: AppColors.surface,
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: _BandChip(
-                      label: '2.4 GHz',
-                      selected: !_is5Ghz,
-                      onTap: () => setState(() {
-                        _is5Ghz = false;
-                        _selectedChannel = report.bestChannel24;
-                      }),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _BandChip(
-                      label: '5 GHz',
-                      selected: _is5Ghz,
-                      onTap: () => setState(() {
-                        _is5Ghz = true;
-                        _selectedChannel = report.bestChannel5;
-                      }),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              Text(
-                alreadyClean
-                    ? (isAr ? 'قناتك الحالية ممتازة' : 'Your current channel is clean')
-                    : (isAr ? 'أفضل قناة مقترحة للنقل عليها' : 'Recommended Best Channel'),
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 4),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Text(
-                    isAr ? 'القناة $bestChannel' : 'Channel $bestChannel',
-                    style: const TextStyle(
-                      fontSize: 30,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.success,
-                    ),
-                  ),
-                  if (currentChannel != null && !alreadyClean) ...[
-                    const SizedBox(width: 12),
-                    Text(
-                      isAr ? '(قناتك الحالية: $currentChannel)' : '(Current: $currentChannel)',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                alreadyClean
-                    ? (isAr
-                        ? 'لا يوجد تداخل من شبكات الجيران على قناتك الحالية — لا تحتاج لتغييرها.'
-                        : 'No neighboring networks overlap your current channel — no need to switch.')
-                    : (isAr
-                        ? 'كل قوس يمثل شبكة واي فاي حولك بعرض النطاق بتاعها — اختر قناة فاضية لتقليل التداخل.'
-                        : 'Each curve shows a nearby Wi-Fi network and its bandwidth — pick an open channel to reduce interference.'),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
-        ),
-
-        const Divider(height: 1, color: AppColors.border),
-
-        // Parabolic Wi-Fi Channel Curve Graph
-        Container(
-          color: AppColors.surface,
-          padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Text(
-                  isAr ? 'منحنى القنوات والتداخل (dBm)' : 'Channel Graph (dBm)',
-                  style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Directionality(
-                textDirection: TextDirection.ltr,
-                child: SizedBox(
-                  height: 260,
-                  width: double.infinity,
-                  child: CustomPaint(
-                    painter: _ChannelCurvePainter(
-                      networks: visibleNetworks,
-                      is5Ghz: _is5Ghz,
-                      bestChannel: bestChannel,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        const Divider(height: 1, color: AppColors.border),
-
-        // Interactive Switch Channel Control
-        if (widget.state != null)
-          Container(
-            color: AppColors.surface,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isAr ? 'تغيير قناة الراوتر يدوياً' : 'Switch Router Channel',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: selectableChannels.map((ch) {
-                    final selected = ch == activeChoice;
-                    return ChoiceChip(
-                      label: Text(isAr ? 'قناة $ch' : 'Ch $ch'),
-                      selected: selected,
-                      onSelected: (_) => setState(() => _selectedChannel = ch),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: FilledButton(
-                    onPressed: _applyingChannel ? null : () => _applySelectedChannel(activeChoice),
-                    child: Text(
-                      _applyingChannel
-                          ? (isAr ? 'جاري التغيير...' : 'Applying...')
-                          : (isAr ? 'نقل الراوتر إلى القناة $activeChoice' : 'Switch to Channel $activeChoice'),
-                    ),
-                  ),
-                ),
-              ],
+        Panel(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Segments(
+              labels: const ['\u20662.4 GHz\u2069', '\u20665 GHz\u2069'],
+              selected: _is5Ghz ? 1 : 0,
+              onChanged: (i) => setState(() {
+                _is5Ghz = i == 1;
+                _selectedChannel = null;
+              }),
             ),
-          ),
-
-        const Divider(height: 1, color: AppColors.border),
-
-        // Nearby networks list
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 20, 24, 10),
-          child: Text(
-            isAr
-                ? 'الشبكات القريبة (${visibleNetworks.length})'
-                : 'Nearby Networks (${visibleNetworks.length})',
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textMuted),
-          ),
+            const SizedBox(height: 18),
+            Text(
+              stay
+                  ? t('خليك على القناة $bestChannel', 'Stay on channel $bestChannel')
+                  : t('أحسن قناة ليك: $bestChannel', 'Best channel for you: $bestChannel'),
+              style: context.text.headlineSmall,
+            ),
+            const SizedBox(height: 2),
+            Text(
+              stay
+                  ? t('مفيش قناة أهدى منها حواليك.', 'No quieter channel around you.')
+                  : currentChannel != null
+                      ? t('إنت على $currentChannel وزحمتها ${scores[currentChannel] ?? 0}%، والمقترحة ${scores[bestChannel] ?? 0}%.',
+                          'You are on $currentChannel at ${scores[currentChannel] ?? 0}% busy; this one is ${scores[bestChannel] ?? 0}%.')
+                      : t('مش لاقيين شبكتك على التردد ده.', 'Your network was not found on this band.'),
+              style: context.text.bodyMedium,
+            ),
+            const SizedBox(height: 18),
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: SizedBox(
+                height: 250,
+                width: double.infinity,
+                child: CustomPaint(
+                  painter: _ChannelCurvePainter(networks: networks, is5Ghz: _is5Ghz, bestChannel: bestChannel, c: c),
+                ),
+              ),
+            ),
+          ]),
         ),
-        Container(
-          color: AppColors.surface,
-          child: Column(
-            children: [
-              for (var i = 0; i < visibleNetworks.take(12).length; i++) ...[
+        const SizedBox(height: 12),
+        Panel(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(t('غيّر قناة الراوتر', 'Change router channel'), style: context.text.titleMedium),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final ch in choices)
+                ChoiceChip(
+                  label: Text(t('$ch زحمة ${scores[ch] ?? 0}%', '$ch, ${scores[ch] ?? 0}% busy')),
+                  labelStyle: context.text.titleSmall?.copyWith(fontSize: 13.5, color: ch == choice ? c.bg : c.ink2),
+                  selected: ch == choice,
+                  onSelected: (_) => setState(() => _selectedChannel = ch),
+                ),
+            ]),
+            const SizedBox(height: 14),
+            FilledButton(
+              onPressed: !canSwitch || _applyingChannel || choice == null || choice == currentChannel
+                  ? null
+                  : () => _applySelectedChannel(choice),
+              child: Text(_applyingChannel
+                  ? t('بيتغير…', 'Changing…')
+                  : choice == null || choice == currentChannel
+                      ? t('دي قناتك الحالية', 'This is your channel')
+                      : t('انقل للقناة $choice', 'Move to channel $choice')),
+            ),
+            if (!canSwitch)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(t('راوترك بيغيّر القناة من صفحته بس.', 'Your router changes channel from its own page only.'),
+                    style: context.text.bodySmall),
+              ),
+            if (_is5Ghz)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                    t('مش بنرشح القنوات من 52 لـ 144 لأنها مشتركة مع الرادار والراوتر ممكن يسيبها فجأة.',
+                        'Channels 52 to 144 are not suggested: they are shared with radar and the router may leave them suddenly.'),
+                    style: context.text.bodySmall),
+              ),
+          ]),
+        ),
+        GroupTitle(t('الشبكات حواليك (${networks.length})', 'Networks around you (${networks.length})')),
+        if (networks.isNotEmpty)
+          Panel(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+            child: Column(children: [
+              for (final (i, n) in networks.indexed) ...[
+                if (i > 0) const Divider(),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                  child: Row(
-                    children: [
-                      Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Row(children: [
+                    Container(
                         width: 10,
                         height: 10,
-                        decoration: BoxDecoration(
-                          color: _curveColor(i, visibleNetworks[i].isCurrentNetwork),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          visibleNetworks[i].ssid +
-                              (visibleNetworks[i].isCurrentNetwork ? (isAr ? ' (شبكتك)' : ' (Yours)') : ''),
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: visibleNetworks[i].isCurrentNetwork ? FontWeight.w700 : FontWeight.w500,
-                            color: visibleNetworks[i].isCurrentNetwork ? AppColors.primary : AppColors.textPrimary,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Text(
-                        'Ch ${visibleNetworks[i].channel} • ${visibleNetworks[i].channelWidthMhz}MHz',
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
-                      ),
-                      const SizedBox(width: 10),
-                      Directionality(
-                        textDirection: TextDirection.ltr,
-                        child: Text(
-                          '${visibleNetworks[i].levelDbm} dBm',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    ],
-                  ),
+                        decoration: BoxDecoration(color: _curveColor(i, n.isCurrentNetwork, c), shape: BoxShape.circle)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(n.isCurrentNetwork ? '${n.ssid} ${t('(شبكتك)', '(yours)')}' : n.ssid,
+                            style: context.text.titleMedium?.copyWith(fontSize: 15), maxLines: 1, overflow: TextOverflow.ellipsis),
+                        Text(t('قناة ${n.primaryChannel} بعرض \u2066${n.channelWidthMhz} MHz\u2069', 'Channel ${n.primaryChannel}, ${n.channelWidthMhz} MHz wide'),
+                            style: context.text.bodySmall),
+                      ]),
+                    ),
+                    Text('\u2066${n.levelDbm} dBm\u2069', style: context.text.titleSmall),
+                  ]),
                 ),
-                if (i < visibleNetworks.take(12).length - 1)
-                  const Divider(height: 1, indent: 24, endIndent: 24, color: AppColors.border),
               ],
-            ],
+            ]),
           ),
-        ),
-
-        Padding(
-          padding: const EdgeInsets.all(24),
-          child: SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: OutlinedButton.icon(
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text(isAr ? 'إعادة فحص القنوات' : 'Rescan Channels'),
-              onPressed: _runScan,
-            ),
-          ),
-        ),
+        const SizedBox(height: 16),
+        OutlinedButton.icon(
+            icon: const Icon(Icons.refresh_rounded, size: 20), label: Text(t('افحص تاني', 'Scan again')), onPressed: _runScan),
       ],
     );
   }
 }
 
-Color _curveColor(int index, bool isCurrent) {
-  if (isCurrent) return const Color(0xFF2563EB); // Brand blue for user's own router
-  const palette = <Color>[
-    Color(0xFFEA580C), // warm orange
-    Color(0xFFDC2626), // red
-    Color(0xFF7C3AED), // violet
-    Color(0xFF2563EB), // blue
-    Color(0xFFD97706), // amber
-    Color(0xFFDB2777), // pink
-  ];
-  return palette[index % palette.length];
+/// Neighbors get neutral, distinguishable tones; the accent is only yours.
+Color _curveColor(int index, bool isCurrent, Palette c) {
+  if (isCurrent) return c.accent;
+  const tones = [Color(0xFF3E7CB1), Color(0xFF4F8A4C), Color(0xFFB08900), Color(0xFF8C5A3C), Color(0xFF7A7F87), Color(0xFFB0476B)];
+  return tones[index % tones.length];
 }
 
 /// CustomPainter that draws real overlapping parabolic Wi-Fi channel curves
@@ -429,11 +286,13 @@ class _ChannelCurvePainter extends CustomPainter {
   final List<ScannedWifiAp> networks;
   final bool is5Ghz;
   final int bestChannel;
+  final Palette c;
 
   _ChannelCurvePainter({
     required this.networks,
     required this.is5Ghz,
     required this.bestChannel,
+    required this.c,
   });
 
   static const double _minDbm = -100.0;
@@ -441,7 +300,7 @@ class _ChannelCurvePainter extends CustomPainter {
 
   // Displayed channel ticks on X-axis
   List<int> get _xChannels => is5Ghz
-      ? const [36, 40, 44, 48, 52, 56, 60, 64, 100, 116, 132, 149, 165]
+      ? const [36, 40, 44, 48, 52, 64, 100, 116, 132, 149, 157, 165]
       : const [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
   double _channelToX(double ch, double left, double chartWidth) {
@@ -480,11 +339,11 @@ class _ChannelCurvePainter extends CustomPainter {
     final bottomY = topPad + chartHeight;
 
     final gridPaint = Paint()
-      ..color = const Color(0xFFE2E8F0)
+      ..color = c.line
       ..strokeWidth = 1.0;
 
     final axisPaint = Paint()
-      ..color = const Color(0xFF94A3B8)
+      ..color = c.ink3
       ..strokeWidth = 1.2;
 
     // 1. Horizontal dBm gridlines (-20 to -100 step 10)
@@ -496,7 +355,7 @@ class _ChannelCurvePainter extends CustomPainter {
           canvas,
           '$dbm',
           Offset(2, y - 6),
-          const TextStyle(fontSize: 10, color: Color(0xFF64748B)),
+          TextStyle(fontSize: 11, color: c.ink3),
         );
       }
     }
@@ -512,7 +371,7 @@ class _ChannelCurvePainter extends CustomPainter {
         Offset(x, bottomY),
         isBest
             ? (Paint()
-              ..color = AppColors.success.withValues(alpha: 0.45)
+              ..color = c.ok.withValues(alpha: 0.45)
               ..strokeWidth = 1.6)
             : gridPaint,
       );
@@ -525,9 +384,9 @@ class _ChannelCurvePainter extends CustomPainter {
           '$ch',
           Offset(x - (ch >= 100 ? 9 : 5), bottomY + 6),
           TextStyle(
-            fontSize: 10,
-            fontWeight: isBest ? FontWeight.w800 : FontWeight.w500,
-            color: isBest ? AppColors.success : const Color(0xFF64748B),
+            fontSize: 11,
+            fontWeight: isBest ? FontWeight.w700 : FontWeight.w500,
+            color: isBest ? c.ok : c.ink3,
           ),
         );
       }
@@ -540,7 +399,7 @@ class _ChannelCurvePainter extends CustomPainter {
     // 3. Draw each nearby Wi-Fi network as a smooth parabolic arch spanning its bandwidth
     for (var i = 0; i < networks.length; i++) {
       final ap = networks[i];
-      final color = _curveColor(i, ap.isCurrentNetwork);
+      final color = _curveColor(i, ap.isCurrentNetwork, c);
       final peakY = _dbmToY(ap.levelDbm.toDouble(), topPad, chartHeight);
       final centerX = _channelToX(ap.channel.toDouble(), leftPad, chartWidth);
 
@@ -589,8 +448,8 @@ class _ChannelCurvePainter extends CustomPainter {
         label,
         Offset(labelX, labelY),
         TextStyle(
-          fontSize: 10.5,
-          fontWeight: ap.isCurrentNetwork ? FontWeight.w800 : FontWeight.w600,
+          fontSize: 11,
+          fontWeight: ap.isCurrentNetwork ? FontWeight.w700 : FontWeight.w600,
           color: color,
         ),
       );
@@ -608,40 +467,4 @@ class _ChannelCurvePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ChannelCurvePainter oldDelegate) => true;
-}
-
-class _BandChip extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _BandChip({required this.label, required this.selected, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Container(
-        height: 44,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? AppColors.primary : AppColors.background,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: selected ? AppColors.primary : AppColors.border),
-        ),
-        child: Directionality(
-          textDirection: TextDirection.ltr,
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              color: selected ? Colors.white : AppColors.textSecondary,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
