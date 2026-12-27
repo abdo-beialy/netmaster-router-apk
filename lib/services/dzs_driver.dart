@@ -195,23 +195,43 @@ class DzsZnidFtthDriver extends RouterDriver {
 
   // ---- one request at a time, for every driver object of the app ----
 
-  static Future<void> _queue = Future.value();
   static DzsZnidFtthDriver? _live;
   static Completer<void>? _lent;
 
-  Future<T> _alone<T>(Future<T> Function() job) {
-    final turn = _queue.then((_) async {
-      await _lent?.future;
-      _idle?.cancel();
+  /// Jobs waiting for their turn. What the user asked for goes [first], ahead
+  /// of pages that are only being refreshed.
+  static final List<Future<void> Function()> _jobs = [];
+  static bool _working = false;
+
+  Future<T> _alone<T>(Future<T> Function() job, {bool first = false}) {
+    final done = Completer<T>();
+    Future<void> run() async {
       try {
-        return await job();
+        await _lent?.future;
+        _idle?.cancel();
+        done.complete(await job());
+      } catch (e, st) {
+        done.completeError(e, st);
       } finally {
         if (_signedIn && !_closed) _idle = Timer(const Duration(minutes: 2), signOut);
       }
-    });
-    _queue = turn.then((_) {}, onError: (_) {});
-    return turn;
+    }
+
+    first ? _jobs.insert(0, run) : _jobs.add(run);
+    if (!_working) _work();
+    return done.future;
   }
+
+  static Future<void> _work() async {
+    _working = true;
+    while (_jobs.isNotEmpty) {
+      await _jobs.removeAt(0)();
+    }
+    _working = false;
+  }
+
+  /// The slowest page so far, to see where the time goes.
+  (String, Duration)? slowest;
 
   /// Leaves the router free while its own page is open inside the app.
   static Future<void> lendSession() async {
@@ -275,10 +295,12 @@ class DzsZnidFtthDriver extends RouterDriver {
       RegExp('stcLoggedOff|stcButtonsOff|activatesession', caseSensitive: false).hasMatch(body);
 
   /// A page behind the login; signs in again once when the session has ended.
-  Future<String> _page(String path) async {
+  Future<String> _page(String path, {Duration limit = const Duration(seconds: 12)}) async {
     for (var again = false;; again = true) {
       if (!_signedIn && !await _signIn()) throw StateError(_loginResult);
-      final r = await _raw(path);
+      final clock = Stopwatch()..start();
+      final r = await _raw(path).timeout(limit);
+      if (slowest == null || clock.elapsed > slowest!.$2) slowest = (path.split('?').first, clock.elapsed);
       if (r.isOk && !isSignedOut(r.body)) return r.body;
       if (r.statusCode != 401 && !isSignedOut(r.body)) throw StateError('$path HTTP ${r.statusCode}');
       _signedIn = false;
@@ -431,9 +453,12 @@ class DzsZnidFtthDriver extends RouterDriver {
     try {
       return await _alone(() async {
         final leases = parseDhcp(await _page('/dhcpinfo.html'));
+        var answered = false;
         Future<Set<String>> macs(String path) async {
           try {
-            return extractMacs(await _page(path));
+            final page = await _page(path, limit: const Duration(seconds: 4));
+            answered = true;
+            return extractMacs(page);
           } catch (_) {
             return {};
           }
@@ -446,7 +471,9 @@ class DzsZnidFtthDriver extends RouterDriver {
         return [
           for (final (:device, :leased) in leases)
             device.copyWith(
-              isOnline: leased || on24.contains(device.mac) || on5.contains(device.mac) || seen.contains(device.mac),
+              // An address stays reserved long after its device has left, so
+              // that counts only when the router says nothing better.
+              isOnline: (!answered && leased) || on24.contains(device.mac) || on5.contains(device.mac) || seen.contains(device.mac),
               connectionType: on5.contains(device.mac)
                   ? 'Wi-Fi 5 GHz'
                   : on24.contains(device.mac)
@@ -594,7 +621,7 @@ class DzsZnidFtthDriver extends RouterDriver {
           if (_denied(await _filter(n)).contains(mac) != block) return CommandResult.failed;
         }
         return CommandResult.confirmed;
-      });
+      }, first: true);
     } catch (_) {
       return sent ? CommandResult.sent : CommandResult.failed;
     }
@@ -742,7 +769,7 @@ class DzsZnidFtthDriver extends RouterDriver {
   Future<bool> _saving(Future<void> Function() job) async {
     _problem = '';
     try {
-      await _alone(job);
+      await _alone(job, first: true);
       return true;
     } catch (e) {
       _problem = '$e'.replaceFirst('Bad state: ', '');
@@ -828,7 +855,7 @@ class DzsZnidFtthDriver extends RouterDriver {
         }
         _problem = 'the router stayed on its old channel';
         return CommandResult.failed;
-      });
+      }, first: true);
     } catch (_) {
       return CommandResult.sent;
     }
@@ -854,7 +881,7 @@ class DzsZnidFtthDriver extends RouterDriver {
         }
         _signedIn = false;
         return true;
-      });
+      }, first: true);
     } catch (_) {
       return false;
     }

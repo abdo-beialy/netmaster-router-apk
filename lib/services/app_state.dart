@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../l10n/app_strings.dart';
 import '../models/router_models.dart';
 import 'device_naming.dart';
+import 'dzs_driver.dart';
 import 'oui_lookup.dart';
 import 'router_driver.dart';
 import 'schedule_alarm.dart';
@@ -136,10 +137,27 @@ class AppState extends ChangeNotifier {
   bool get isRefreshing => _isRefreshing;
 
   /// Whether the user should see that the app is working.
-  bool get isBusy => !_quiet && (_isRefreshing || _login != null);
+  bool get isBusy => !_quiet && _waiting;
+
+  /// Over as soon as the devices are shown; the rest arrives by itself.
+  bool get _waiting => _login != null || (_isRefreshing && !_devicesShown);
+  bool _devicesShown = false;
+
+  /// Seconds the last login and the first device list took.
+  int? loginSeconds, devicesSeconds;
+
+  String? get connectionTimes {
+    if (loginSeconds == null || devicesSeconds == null || (activeProfile?.isDemo ?? true)) return null;
+    final slow = switch (_driver) { DzsZnidFtthDriver d => d.slowest, _ => null };
+    return [
+      t('الدخول $loginSeconds ث', 'Login ${loginSeconds}s'),
+      t('الأجهزة $devicesSeconds ث', 'Devices ${devicesSeconds}s'),
+      if (slow != null) '\u2066${slow.$1} ${(slow.$2.inMilliseconds / 1000).toStringAsFixed(1)}s\u2069',
+    ].join(' · ');
+  }
 
   /// What is shown is from last time and is being checked now.
-  bool get isUpdatingQuietly => _quiet && (_isRefreshing || _login != null);
+  bool get isUpdatingQuietly => _quiet && _waiting;
   bool get isLoadingWifi => _isLoadingWifi;
   RouterLink get link => _link;
   String get connectionMessage => _connectionMessage;
@@ -405,7 +423,9 @@ class AppState extends ChangeNotifier {
           // The one that logs in through the router's page has to load it first.
           Duration(seconds: profile.type == RouterType.dzsZnidFtth ? 80 : 15));
       notifyListeners();
+      final clock = Stopwatch()..start();
       auth = await login;
+      loginSeconds = clock.elapsed.inSeconds;
     } catch (e) {
       auth = DriverAuthResult(success: false, message: '$e');
     }
@@ -434,6 +454,7 @@ class AppState extends ChangeNotifier {
     if (driver == null || _isRefreshing) return;
     final gen = _generation;
     _isRefreshing = true;
+    _devicesShown = false;
     notifyListeners();
     try {
       _myIp = await NetworkInfo().getWifiIP().timeout(const Duration(seconds: 2));
@@ -488,10 +509,25 @@ class AppState extends ChangeNotifier {
 
   Future<void> _refreshDevices(RouterDriver driver, int gen) async {
     try {
-      final (raw, blocked) = await (driver.fetchDevices(), driver.fetchBlockedMacs()).wait;
+      final clock = Stopwatch()..start();
+      // Asked together, but the list does not wait for the block pages.
+      final blocks = driver.fetchBlockedMacs().then<Set<String>?>((v) => v, onError: (_) => null);
+      final raw = await driver.fetchDevices();
+      if (gen != _generation) return;
+      final known = {for (final d in _devices) d.mac: d};
+      _devices = _merge([
+        for (final d in raw)
+          if (known[d.mac] case final old? when !DeviceNaming.isUsableName(d.hostname, d.ip))
+            d.copyWith(hostname: old.hostname, vendor: old.vendor, category: old.category)
+          else
+            d,
+      ], null);
+      _devicesShown = true;
+      devicesSeconds = clock.elapsed.inSeconds;
+      notifyListeners();
+      final blocked = await blocks;
       if (gen != _generation) return;
       final id = activeProfile!.id;
-      final prefs = await SharedPreferences.getInstance();
 
       if (blocked != null) {
         // The router's own list is the truth; forget anything released elsewhere.
@@ -819,14 +855,21 @@ class AppState extends ChangeNotifier {
 
   /// Android may end the app any time after this, and a session left open
   /// would lock everyone out of a router that allows only one.
-  Future<void> onPaused() async {
-    if (_retry?.isActive ?? false) _retry!.cancel();
-    try {
-      await _driver?.signOut();
-    } catch (_) {}
+  /// A quick look at another app keeps it.
+  void onPaused({Duration after = const Duration(seconds: 15)}) {
+    _retry?.cancel();
+    _leave?.cancel();
+    _leave = Timer(after, () async {
+      try {
+        await _driver?.signOut();
+      } catch (_) {}
+    });
   }
 
+  Timer? _leave;
+
   Future<void> onResumed() async {
+    _leave?.cancel();
     if (!_ready || activeProfile == null) return;
     await _reloadBlocks();
     notifyListeners();
@@ -927,6 +970,7 @@ class AppState extends ChangeNotifier {
     _generation++;
     _scheduleTimer?.cancel();
     _retry?.cancel();
+    _leave?.cancel();
     _speedSub?.cancel();
     _driver?.dispose();
     super.dispose();

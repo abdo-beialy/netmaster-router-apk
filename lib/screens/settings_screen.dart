@@ -155,6 +155,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () => Navigator.of(context)
                 .push(MaterialPageRoute(builder: (_) => AddRouterWizard(state: state, canCancel: true)))),
       ]),
+      if (state.connectionTimes case final times?)
+        Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(20, 8, 20, 0),
+          child: Text(times, style: context.text.bodySmall),
+        ),
       if (active != null && !active.isDemo) ...[
         const SizedBox(height: 12),
         group([

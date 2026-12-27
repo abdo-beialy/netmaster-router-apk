@@ -53,7 +53,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final all = state.devices;
     final filters = <(String, bool Function(ConnectedDevice))>[
       (t('الكل', 'All'), (_) => true),
-      (t('شغال', 'Online'), (d) => d.isOnline && !d.isBlocked),
+      (t('المتصل', 'Connected'), (d) => d.isOnline && !d.isBlocked),
       (t('جديد', 'New'), state.isUnknown),
       (t('موقوف', 'Blocked'), (d) => d.isBlocked),
     ];
@@ -118,21 +118,31 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     ? t('بندوّر على الأجهزة…', 'Looking for devices…')
                     : all.isEmpty
                         ? t('ملقيناش أجهزة. اسحب لتحت عشان ندوّر تاني.', 'No devices found. Pull down to look again.')
-                        : t('مفيش أجهزة هنا.', 'No devices here.'),
+                        : _filter == 1
+                            ? t('مفيش أجهزة متصلة دلوقتي.', 'Nothing is connected now.')
+                            : t('مفيش أجهزة هنا.', 'No devices here.'),
                 textAlign: TextAlign.center,
                 style: context.text.bodyLarge?.copyWith(color: context.c.ink2),
               ),
             )
           else
-            Panel(
-              padding: EdgeInsets.zero,
-              child: Column(children: [
-                for (final (i, d) in shown.indexed) ...[
-                  if (i > 0) const Divider(indent: 74),
-                  _DeviceRow(key: ValueKey(d.mac), state: state, device: d),
-                ],
-              ]),
-            ),
+            for (final (title, group) in [
+              (t('متصل دلوقتي', 'Connected now'), shown.where((d) => d.isOnline && !d.isBlocked).toList()),
+              (t('موقوف', 'Blocked'), shown.where((d) => d.isBlocked).toList()),
+              (t('مش متصل', 'Not connected'), shown.where((d) => !d.isOnline && !d.isBlocked).toList()),
+            ])
+              if (group.isNotEmpty) ...[
+                GroupTitle('$title (${group.length})'),
+                Panel(
+                  padding: EdgeInsets.zero,
+                  child: Column(children: [
+                    for (final (i, d) in group.indexed) ...[
+                      if (i > 0) const Divider(indent: 74),
+                      _DeviceRow(key: ValueKey(d.mac), state: state, device: d),
+                    ],
+                  ]),
+                ),
+              ],
         ],
       ),
     );
@@ -159,7 +169,6 @@ class _DeviceRowState extends State<_DeviceRow> {
     final c = context.c;
     final kind = DeviceNaming.kindLabel(d.category, arabic: state.isArabic);
     final about = [
-      if (!d.isOnline && !d.isBlocked) t('مش متصل دلوقتي', 'Not connected now'),
       if (d.category != DeviceCategory.unknown) kind,
       if (d.vendor.isNotEmpty) d.vendor,
       if (d.downloadLimitMbps > 0 || d.uploadLimitMbps > 0) t('سرعة محدودة', 'Speed limited'),
@@ -172,7 +181,29 @@ class _DeviceRowState extends State<_DeviceRow> {
       child: Padding(
         padding: const EdgeInsetsDirectional.fromSTEB(16, 12, 12, 12),
         child: Row(children: [
-          DeviceGlyph(d),
+          Stack(clipBehavior: Clip.none, children: [
+            Opacity(opacity: d.isOnline && !d.isBlocked ? 1 : 0.5, child: DeviceGlyph(d)),
+            PositionedDirectional(
+              end: -4,
+              bottom: -4,
+              child: Semantics(
+                label: d.isBlocked
+                    ? t('موقوف', 'Blocked')
+                    : d.isOnline
+                        ? t('متصل', 'Connected')
+                        : t('مش متصل', 'Not connected'),
+                child: Container(
+                  width: 16,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: d.isBlocked ? c.danger : (d.isOnline ? const Color(0xFF22B455) : const Color(0xFF9AA5B4)),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: c.card, width: 3),
+                  ),
+                ),
+              ),
+            ),
+          ]),
           const SizedBox(width: 14),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

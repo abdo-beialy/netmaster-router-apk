@@ -55,7 +55,10 @@ class LinePanel extends StatelessWidget {
 
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(verdict?.$1 ?? t('الراوتر مش بيعرض حالة الخط', 'The router does not show line status'),
+        Text(verdict?.$1 ??
+                (state.isRefreshing || state.isBusy
+                    ? t('بنقرا حالة الخط…', 'Reading the line status…')
+                    : t('الراوتر مش بيعرض حالة الخط', 'The router does not show line status')),
             style: context.text.titleMedium?.copyWith(color: verdict?.$2 ?? c.ink2)),
         if (rows.isNotEmpty) const SizedBox(height: 6),
         ...rows,

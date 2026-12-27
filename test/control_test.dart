@@ -204,8 +204,12 @@ void main() {
     final s = await open(router);
     await s.addOrUpdateProfile(profile);
     await until(() => s.devices.isNotEmpty && !s.isRefreshing);
-    await s.onPaused();
-    expect(router.signedOut, 1);
+    s.onPaused(after: const Duration(milliseconds: 50));
+    await s.onResumed();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(router.signedOut, 0);
+    s.onPaused(after: Duration.zero);
+    await until(() => router.signedOut == 1);
     s.dispose();
   });
 

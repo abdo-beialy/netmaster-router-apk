@@ -199,7 +199,7 @@ class _NetworkMap extends StatelessWidget {
         link(internet),
         node(Icon(Icons.router_rounded, color: c.ink, size: 30), t('الراوتر', 'Router'), router),
         link(router),
-        node(Text('$online', style: context.text.headlineSmall?.copyWith(fontSize: 28, height: 1, color: c.pop)),
+        node(Text(online == 0 && (state.isBusy || state.isUpdatingQuietly) ? '…' : '$online', style: context.text.headlineSmall?.copyWith(fontSize: 28, height: 1, color: c.pop)),
             t('الأجهزة', 'Devices'), router),
       ]),
       if (internet == false)

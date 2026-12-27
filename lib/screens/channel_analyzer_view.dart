@@ -186,7 +186,7 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
             Directionality(
               textDirection: TextDirection.ltr,
               child: SizedBox(
-                height: 250,
+                height: 300,
                 width: double.infinity,
                 child: CustomPaint(
                   painter: _ChannelCurvePainter(networks: networks, is5Ghz: _is5Ghz, bestChannel: bestChannel, c: c),
@@ -282,7 +282,7 @@ Color _curveColor(int index, bool isCurrent, Palette c) {
 }
 
 /// CustomPainter that draws real overlapping parabolic Wi-Fi channel curves
-/// with dBm Y-axis (-20 to -100), channel X-axis, bandwidth span, and SSID labels.
+/// with dBm Y-axis fitted to the networks found, channel X-axis, bandwidth span, and SSID labels.
 class _ChannelCurvePainter extends CustomPainter {
   final List<ScannedWifiAp> networks;
   final bool is5Ghz;
@@ -296,8 +296,23 @@ class _ChannelCurvePainter extends CustomPainter {
     required this.c,
   });
 
-  static const double _minDbm = -100.0;
-  static const double _maxDbm = -30.0;
+  static const double _minDbm = -95.0;
+
+  /// The scale ends just above the strongest network, so weak ones do not end
+  /// up squeezed along the bottom.
+  late final double _maxDbm = networks.isEmpty
+      ? -30.0
+      : (((networks.map((n) => n.levelDbm).reduce(math.max) + 14) / 10).ceil() * 10.0).clamp(-60.0, -20.0);
+
+  /// Yours and the few strongest neighbors get a line and a name; the rest
+  /// are only a faint background.
+  late final Set<int> _main = {
+    for (var i = 0; i < networks.length; i++)
+      if (networks[i].isCurrentNetwork) i,
+    ...([for (var i = 0; i < networks.length; i++) if (!networks[i].isCurrentNetwork) i]
+          ..sort((a, b) => networks[b].levelDbm.compareTo(networks[a].levelDbm)))
+        .take(4),
+  };
 
   // Displayed channel ticks on X-axis
   List<int> get _xChannels => is5Ghz
@@ -307,7 +322,7 @@ class _ChannelCurvePainter extends CustomPainter {
   double _channelToX(double ch, double left, double chartWidth) {
     if (!is5Ghz) {
       // Room for a full arch around channel 1 and channel 13.
-      return left + ((ch + 1.5) / 17.0).clamp(0.0, 1.0) * chartWidth;
+      return left + ((ch + 1) / 16.0).clamp(0.0, 1.0) * chartWidth;
     }
     // Piecewise even spacing across standard 5 GHz ticks so all bands fit cleanly
     final ticks = _xChannels;
@@ -343,63 +358,36 @@ class _ChannelCurvePainter extends CustomPainter {
       ..color = c.line
       ..strokeWidth = 1.0;
 
-    final axisPaint = Paint()
-      ..color = c.ink3
-      ..strokeWidth = 1.2;
-
-    // 1. Horizontal dBm gridlines (-30 to -100 step 10)
-    for (var dbm = -30; dbm >= -100; dbm -= 10) {
+    for (var dbm = _maxDbm.round(); dbm >= -90; dbm -= 10) {
       final y = _dbmToY(dbm.toDouble(), topPad, chartHeight);
       canvas.drawLine(Offset(leftPad, y), Offset(size.width - rightPad, y), gridPaint);
-      if (dbm > -100) {
-        _drawText(
-          canvas,
-          '$dbm',
-          Offset(2, y - 6),
-          TextStyle(fontSize: 11, color: c.ink3),
-        );
-      }
+      _drawText(canvas, '$dbm', Offset(14, y), TextStyle(fontSize: 11, color: c.ink3));
     }
 
-    // 2. Vertical channel gridlines & X-axis labels
+    // The suggested channel is a soft column behind everything.
+    final own = networks.where((n) => n.isCurrentNetwork).firstOrNull?.primaryChannel;
+    final bestX = _channelToX(bestChannel.toDouble(), leftPad, chartWidth);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTRB(bestX - 11, topPad, bestX + 11, size.height), const Radius.circular(11)),
+        Paint()..color = c.ok.withValues(alpha: 0.13));
+
     final ticks = _xChannels;
     for (var i = 0; i < ticks.length; i++) {
       final ch = ticks[i];
-      final x = _channelToX(ch.toDouble(), leftPad, chartWidth);
-      final isBest = ch == bestChannel;
-      canvas.drawLine(
-        Offset(x, topPad),
-        Offset(x, bottomY),
-        isBest
-            ? (Paint()
-              ..color = c.ok.withValues(alpha: 0.45)
-              ..strokeWidth = 1.6)
-            : gridPaint,
+      final strong = ch == bestChannel || ch == own;
+      if (is5Ghz && i.isOdd && !strong && i != ticks.length - 1) continue;
+      _drawText(
+        canvas,
+        '$ch',
+        Offset(_channelToX(ch.toDouble(), leftPad, chartWidth), bottomY + 15),
+        TextStyle(
+          fontSize: strong ? 13 : 11,
+          fontWeight: strong ? FontWeight.w700 : FontWeight.w500,
+          color: ch == bestChannel ? c.ok : (ch == own ? c.accent : c.ink3),
+        ),
       );
-
-      // Show every label on 2.4 GHz; skip alternate crowded labels on narrow 5 GHz if needed
-      final showLabel = !is5Ghz || i.isEven || isBest || i == ticks.length - 1;
-      if (showLabel) {
-        _drawText(
-          canvas,
-          '$ch',
-          Offset(x - (ch >= 100 ? 9 : 5), bottomY + 6),
-          TextStyle(
-            fontSize: 11,
-            fontWeight: isBest ? FontWeight.w700 : FontWeight.w500,
-            color: isBest ? c.ok : c.ink3,
-          ),
-        );
-      }
     }
 
-    // Draw Y & X axes
-    canvas.drawLine(Offset(leftPad, topPad), Offset(leftPad, bottomY), axisPaint);
-    canvas.drawLine(Offset(leftPad, bottomY), Offset(size.width - rightPad, bottomY), axisPaint);
-
-    // 3. Draw each nearby Wi-Fi network as a smooth parabolic arch spanning its bandwidth
-    final placed = <Rect>[];
-    final labels = <(TextPainter, Offset)>[];
     // Weak ones first, so the strong ones and yours stay on top.
     final order = [for (var i = 0; i < networks.length; i++) i]
       ..sort((a, b) => networks[a].isCurrentNetwork != networks[b].isCurrentNetwork
@@ -407,11 +395,12 @@ class _ChannelCurvePainter extends CustomPainter {
           : networks[a].levelDbm.compareTo(networks[b].levelDbm));
     for (final i in order) {
       final ap = networks[i];
-      final color = _curveColor(i, ap.isCurrentNetwork, c);
-      final peakY = _dbmToY(ap.levelDbm.toDouble(), topPad, chartHeight);
+      final main = _main.contains(i);
+      final color = main ? _curveColor(i, ap.isCurrentNetwork, c) : c.ink3;
+      final peakY = math.min(_dbmToY(ap.levelDbm.toDouble(), topPad, chartHeight), bottomY - 6);
       final centerX = _channelToX(ap.channel.toDouble(), leftPad, chartWidth);
 
-      // Compute half-span in channel units based on bandwidth (20/40/80/160 MHz)
+      // Half the width in channel numbers, from the bandwidth.
       final double halfSpanCh = !is5Ghz
           ? (ap.channelWidthMhz >= 40 ? 4.0 : 2.0)
           : (ap.channelWidthMhz >= 160
@@ -421,37 +410,39 @@ class _ChannelCurvePainter extends CustomPainter {
       final leftX = _channelToX(ap.channel - halfSpanCh, leftPad, chartWidth);
       final rightX = _channelToX(ap.channel + halfSpanCh, leftPad, chartWidth);
       final spanW = math.max(rightX - leftX, 18.0);
-      final x0 = (centerX - spanW / 2).clamp(leftPad, size.width - rightPad);
-      final x1 = (centerX + spanW / 2).clamp(leftPad, size.width - rightPad);
+      final x0 = (centerX - spanW / 2).clamp(leftPad, size.width - rightPad).toDouble();
+      final x1 = (centerX + spanW / 2).clamp(leftPad, size.width - rightPad).toDouble();
 
-      // Smooth parabolic arch: quadratic Bezier whose peak touches peakY
-      final controlY = bottomY - 2.0 * (bottomY - peakY);
-      final path = Path()
+      // A rounded hill; a cubic with level handles peaks at 3/4 of their height.
+      final handleY = bottomY - (bottomY - peakY) * 4 / 3;
+      final inset = (x1 - x0) * 0.18;
+      final outline = Path()
         ..moveTo(x0, bottomY)
-        ..quadraticBezierTo((x0 + x1) / 2, controlY, x1, bottomY)
-        ..close();
-
-      final fillPaint = Paint()
-        ..color = color.withValues(alpha: ap.isCurrentNetwork ? 0.28 : 0.08)
-        ..style = PaintingStyle.fill;
-
-      final strokePaint = Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = ap.isCurrentNetwork ? 3 : 1.6;
-
-      canvas.drawPath(path, fillPaint);
-
-      final outlinePath = Path()
-        ..moveTo(x0, bottomY)
-        ..quadraticBezierTo((x0 + x1) / 2, controlY, x1, bottomY);
-      canvas.drawPath(outlinePath, strokePaint);
-
+        ..cubicTo(x0 + inset, handleY, x1 - inset, handleY, x1, bottomY);
+      final top = !main ? 0.10 : (ap.isCurrentNetwork ? 0.45 : 0.22);
+      canvas.drawPath(
+          Path.from(outline)..close(),
+          Paint()
+            ..shader = LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [color.withValues(alpha: top), color.withValues(alpha: main ? 0.04 : 0.06)],
+            ).createShader(Rect.fromLTRB(x0, peakY, x1, bottomY)));
+      if (main) {
+        canvas.drawPath(
+            outline,
+            Paint()
+              ..color = color
+              ..style = PaintingStyle.stroke
+              ..strokeCap = StrokeCap.round
+              ..strokeWidth = ap.isCurrentNetwork ? 3 : 2);
+      }
     }
+    canvas.drawLine(Offset(leftPad, bottomY), Offset(size.width - rightPad, bottomY), gridPaint..strokeWidth = 1.5);
 
-    // 4. Names, strongest first. One that would cover another moves up, and
-    // after three tries it is left to the list below the chart.
-    for (final i in order.reversed) {
+    // Names, yours first. One that would cover another moves up.
+    final placed = <Rect>[];
+    for (final i in order.reversed.where(_main.contains)) {
       final ap = networks[i];
       final tp = TextPainter(
         text: TextSpan(
@@ -460,8 +451,6 @@ class _ChannelCurvePainter extends CustomPainter {
                 fontFamily: AppTheme.font,
                 fontSize: ap.isCurrentNetwork ? 13 : 11,
                 height: 1.2,
-                // A halo keeps the name readable where it crosses a curve.
-                shadows: [for (var k = 0; k < 4; k++) Shadow(color: c.card, blurRadius: 3)],
                 fontWeight: ap.isCurrentNetwork ? FontWeight.w700 : FontWeight.w600,
                 color: _curveColor(i, ap.isCurrentNetwork, c))),
         textDirection: TextDirection.ltr,
@@ -469,29 +458,29 @@ class _ChannelCurvePainter extends CustomPainter {
         ellipsis: '…',
       )..layout(maxWidth: 110);
       final x = (_channelToX(ap.channel.toDouble(), leftPad, chartWidth) - tp.width / 2)
-          .clamp(leftPad + 4, math.max(leftPad + 4, size.width - rightPad - tp.width));
+          .clamp(leftPad + 6, math.max(leftPad + 6, size.width - rightPad - tp.width - 6));
       final peak = _dbmToY(ap.levelDbm.toDouble(), topPad, chartHeight);
-      for (var step = 0; step < 3; step++) {
-        final at = Offset(x.toDouble(), peak - 4 - tp.height * (step + 1));
-        final box = (at & tp.size).inflate(2);
-        if (at.dy < 0 || placed.any(box.overlaps)) continue;
+      for (var y = peak - 7 - tp.height; y >= 0; y -= 4) {
+        final at = Offset(x.toDouble(), y);
+        final box = Rect.fromLTWH(at.dx - 6, at.dy - 2, tp.width + 12, tp.height + 4);
+        if (placed.any(box.inflate(1).overlaps)) continue;
         placed.add(box);
-        labels.add((tp, at));
+        canvas.drawRRect(
+            RRect.fromRectAndRadius(box, const Radius.circular(8)), Paint()..color = c.card.withValues(alpha: 0.88));
+        tp.paint(canvas, at);
         break;
       }
     }
-    for (final (tp, at) in labels) {
-      tp.paint(canvas, at);
-    }
   }
 
-  void _drawText(Canvas canvas, String text, Offset offset, TextStyle style) {
+  /// Centered on [center].
+  void _drawText(Canvas canvas, String text, Offset center, TextStyle style) {
     final tp = TextPainter(
       text: TextSpan(text: text, style: style.copyWith(fontFamily: 'IBMPlexSansArabic')),
       textDirection: TextDirection.ltr,
       maxLines: 1,
     )..layout();
-    tp.paint(canvas, offset);
+    tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
   }
 
   @override

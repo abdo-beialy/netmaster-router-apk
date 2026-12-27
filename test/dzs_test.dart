@@ -129,7 +129,7 @@ ${(lists[network] ?? []).map((m) => "<tr><td align='center'>$m</td><td><input ty
         send('''<table id='diag'><tr><td>Interface</td><td>Hostname</td><td>MAC Address</td><td>IP Address</td><td>Expires In</td></tr>
 <tr><td>brvlan10</td><td>Sons-Phone</td><td>9a:11:9b:22:33:44</td><td>192.168.100.4</td><td>0</td><td>Static</td><td>wl0</td><td>x</td><td>android-dhcp-13</td></tr>
 <tr><td>brvlan10</td><td></td><td>a8:11:22:33:4b:55</td><td>192.168.100.5</td><td>11:22:33</td><td>Dynamic</td><td>wl1</td><td>x</td><td></td></tr>
-<tr><td>brvlan10</td><td>DESK1</td><td>00:11:22:33:4b:99</td><td>192.168.100.12</td><td>0</td><td>Dynamic</td><td>eth</td><td>x</td><td>MSFT 5.0</td></tr></table>''');
+<tr><td>brvlan10</td><td>DESK1</td><td>00:11:22:33:4b:99</td><td>192.168.100.12</td><td>11:22:33</td><td>Dynamic</td><td>eth</td><td>x</td><td>MSFT 5.0</td></tr></table>''');
       case '/wlstationlist.cmd':
         send(u.queryParameters['curRadio'] == '1' ? '<table><tr><td>A8:11:22:33:4B:55&nbsp</td></tr></table>' : '<table></table>');
       case '/arpview.cmd':

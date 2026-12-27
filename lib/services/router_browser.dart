@@ -214,7 +214,7 @@ class RouterWebBrowser implements RouterBrowser {
       _alert = '';
       _loaded = Completer<void>();
       await web.loadRequest(Uri.parse('$base/'));
-      await _loaded!.future.timeout(const Duration(seconds: 8), onTimeout: () {});
+      await _loaded!.future.timeout(const Duration(seconds: 4), onTimeout: () {});
 
       var sent = false;
       var end = DateTime.now().add(const Duration(seconds: 8));

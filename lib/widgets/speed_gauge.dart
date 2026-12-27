@@ -29,11 +29,12 @@ class SpeedGauge extends StatelessWidget {
         duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 350),
         curve: Curves.easeOutCubic,
         builder: (context, v, _) => AspectRatio(
-          aspectRatio: 1.12,
+          // Tall enough for the number to sit below the needle's lowest point.
+          aspectRatio: 0.96,
           child: CustomPaint(
             painter: _GaugePainter(position(v), context.c, active),
             child: Align(
-              alignment: const Alignment(0, 0.86),
+              alignment: Alignment.bottomCenter,
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Text(v >= 100 ? v.toStringAsFixed(0) : v.toStringAsFixed(1),
                     style: context.text.displaySmall
@@ -58,7 +59,7 @@ class _GaugePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final r = math.min(size.width / 2, size.height / 1.72) - 12;
+    final r = math.min(size.width / 2, size.height / 2) - 12;
     final center = Offset(size.width / 2, r + 14);
     final rect = Rect.fromCircle(center: center, radius: r);
     final track = Paint()
