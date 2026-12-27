@@ -19,30 +19,80 @@ void main() {
   state.init();
 }
 
-class NetBigApp extends StatelessWidget {
+class NetBigApp extends StatefulWidget {
   final AppState state;
   const NetBigApp({super.key, required this.state});
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: state,
-        builder: (context, _) => MaterialApp(
-          debugShowCheckedModeBanner: false,
-          title: state.s.appName,
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
-          themeMode: state.themeMode,
-          builder: (context, child) => Directionality(
-            textDirection: state.isArabic ? TextDirection.rtl : TextDirection.ltr,
-            child: child ?? const SizedBox.shrink(),
-          ),
-          home: !state.isReady
-              ? const Scaffold()
-              : state.hasProfiles
-                  ? MainShell(state: state)
-                  : AddRouterWizard(state: state, canCancel: false),
-        ),
-      );
+  State<NetBigApp> createState() => _NetBigAppState();
+}
+
+/// Rebuilds only for language, theme and first setup. Everything else that
+/// changes is drawn by the open tab alone.
+class _NetBigAppState extends State<NetBigApp> {
+  AppState get state => widget.state;
+  late var _seen = _look();
+
+  (bool, bool, bool, ThemeMode) _look() => (state.isReady, state.hasProfiles, state.isArabic, state.themeMode);
+
+  @override
+  void initState() {
+    super.initState();
+    state.addListener(_onChange);
+  }
+
+  @override
+  void dispose() {
+    state.removeListener(_onChange);
+    super.dispose();
+  }
+
+  void _onChange() {
+    final now = _look();
+    if (now != _seen) setState(() => _seen = now);
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: state.s.appName,
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: state.themeMode,
+      builder: (context, child) => Directionality(
+        textDirection: state.isArabic ? TextDirection.rtl : TextDirection.ltr,
+        child: child ?? const SizedBox.shrink(),
+      ),
+      home: !state.isReady
+          ? const Scaffold()
+          : state.hasProfiles
+              ? MainShell(state: state)
+              : AddRouterWizard(state: state, canCancel: false),
+    );
+}
+
+/// Built on first visit, and follows the app state only while it is open.
+class _Tab extends StatefulWidget {
+  final bool open;
+  final AppState state;
+  final WidgetBuilder builder;
+  const _Tab({required this.open, required this.state, required this.builder});
+
+  @override
+  State<_Tab> createState() => _TabState();
+}
+
+class _TabState extends State<_Tab> {
+  static final _never = ChangeNotifier();
+  bool _visited = false;
+
+  @override
+  Widget build(BuildContext context) {
+    _visited |= widget.open;
+    if (!_visited) return const SizedBox.shrink();
+    return ListenableBuilder(
+        listenable: widget.open ? widget.state : _never, builder: (context, _) => widget.builder(context));
+  }
 }
 
 /// App update status shared by the home and settings tabs.
@@ -142,17 +192,22 @@ class _MainShellState extends State<MainShell> {
         title: Text(titles[_tab]),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(3),
-          child: state.isBusy
-              ? const LinearProgressIndicator(minHeight: 3)
-              : const SizedBox(height: 3),
+          child: ListenableBuilder(
+            listenable: state,
+            builder: (context, _) =>
+                state.isBusy ? const LinearProgressIndicator(minHeight: 3) : const SizedBox(height: 3),
+          ),
         ),
       ),
       body: IndexedStack(index: _tab, children: [
-        HomeScreen(state: state, update: update, onOpenTab: (i) => setState(() => _tab = i)),
-        DevicesScreen(state: state),
-        SpeedScreen(state: state),
-        WifiScreen(state: state),
-        SettingsScreen(state: state, update: update),
+        for (final (i, tab) in <WidgetBuilder>[
+          (_) => HomeScreen(state: state, update: update, onOpenTab: (i) => setState(() => _tab = i)),
+          (_) => DevicesScreen(state: state),
+          (_) => SpeedScreen(state: state),
+          (_) => WifiScreen(state: state),
+          (_) => SettingsScreen(state: state, update: update),
+        ].indexed)
+          _Tab(open: i == _tab, state: state, builder: tab),
       ]),
       // Floats above the page edge instead of a full-width bar.
       bottomNavigationBar: SafeArea(
@@ -163,7 +218,11 @@ class _MainShellState extends State<MainShell> {
           child: MediaQuery.removePadding(
             context: context,
             removeBottom: true,
-            child: NavigationBar(
+            child: ListenableBuilder(
+              listenable: state,
+              builder: (context, _) {
+                final fresh = state.unknownDevices.isNotEmpty;
+                return NavigationBar(
                 selectedIndex: _tab,
                 onDestinationSelected: (i) => setState(() => _tab = i),
                 destinations: [
@@ -171,13 +230,15 @@ class _MainShellState extends State<MainShell> {
                     NavigationDestination(
                       label: titles[i],
                       icon: Badge(
-                        isLabelVisible: (i == 4 && _info != null) || (i == 1 && state.unknownDevices.isNotEmpty),
+                        isLabelVisible: (i == 4 && _info != null) || (i == 1 && fresh),
                         backgroundColor: context.c.accent,
                         child: Icon(icons[i]),
                       ),
                     ),
                 ],
-              ),
+              );
+              },
+            ),
           ),
         ),
       ),

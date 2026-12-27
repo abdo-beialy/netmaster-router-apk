@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -133,26 +134,8 @@ class RouterDriverFactory {
 class LocalLanScanner {
   static Future<List<ConnectedDevice>> scanLocalSubnet(String gatewayIp) async {
     final ipToMac = <String, String>{};
-    final aliveIps = <String>{};
-
-    // 1. Fast batched ICMP ping sweep across common DHCP range (.2..254)
-    final parts = gatewayIp.split('.');
-    if (parts.length == 4) {
-      final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-      const batchSize = 64;
-      for (var start = 2; start <= 254; start += batchSize) {
-        final end = (start + batchSize - 1).clamp(2, 254);
-        final batch = <Future<void>>[];
-        for (var i = start; i <= end; i++) {
-          final ip = '$prefix.$i';
-          if (ip == gatewayIp) continue;
-          batch.add(_pingHost(ip).then((alive) {
-            if (alive) aliveIps.add(ip);
-          }));
-        }
-        await Future.wait(batch);
-      }
-    }
+    // Hundreds of tiny jobs: on the main thread they made the screen stutter.
+    final aliveIps = await Isolate.run(() => _sweep(gatewayIp));
 
     // 2. Read neighbor table via `ip neigh` (works on modern Android even when /proc/net/arp is restricted)
     try {
@@ -213,6 +196,24 @@ class LocalLanScanner {
         ),
     ];
     return raw;
+  }
+
+  static Future<Set<String>> _sweep(String gatewayIp) async {
+    final alive = <String>{};
+    final parts = gatewayIp.split('.');
+    if (parts.length != 4) return alive;
+    final prefix = parts.take(3).join('.');
+    const batch = 48;
+    for (var start = 2; start <= 254; start += batch) {
+      await Future.wait([
+        for (var i = start; i < start + batch && i <= 254; i++)
+          if ('$prefix.$i' != gatewayIp)
+            _pingHost('$prefix.$i').then((ok) {
+              if (ok) alive.add('$prefix.$i');
+            }),
+      ]);
+    }
+    return alive;
   }
 
   /// Many devices ignore ping but still refuse a connection, which is an

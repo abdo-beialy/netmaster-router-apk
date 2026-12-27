@@ -90,8 +90,11 @@ extension PaletteContext on BuildContext {
 class AppTheme {
   static const font = 'IBMPlexSansArabic';
 
-  static ThemeData light() => _build(Palette.light, Brightness.light);
-  static ThemeData dark() => _build(Palette.dark, Brightness.dark);
+  // Built once: a new theme object makes the whole app animate to it.
+  static final _light = _build(Palette.light, Brightness.light);
+  static final _dark = _build(Palette.dark, Brightness.dark);
+  static ThemeData light() => _light;
+  static ThemeData dark() => _dark;
 
   static ThemeData _build(Palette c, Brightness brightness) {
     TextStyle style(double size, FontWeight weight, Color color, [double height = 1.4]) =>
@@ -106,7 +109,7 @@ class AppTheme {
       fontFamily: font,
       scaffoldBackgroundColor: c.bg,
       extensions: [c],
-      splashFactory: InkSparkle.splashFactory,
+      splashFactory: InkRipple.splashFactory,
       colorScheme: ColorScheme.fromSeed(seedColor: c.accent, brightness: brightness).copyWith(
         primary: c.ink,
         onPrimary: c.bg,

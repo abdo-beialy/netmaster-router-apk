@@ -28,6 +28,10 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
   bool _loading = true;
   bool _sentLogin = false;
   String? _problem;
+
+  /// How the router treated the app before the owner logged in here.
+  String? _factsBefore;
+  String _factsAfter = '';
   Timer? _blankCheck;
 
   /// Pages read so far while learning the router, null when not running.
@@ -112,8 +116,16 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
     }
     if (!mounted) return;
     _scheme = scheme;
+    if (_factsBefore == null) {
+      _factsBefore = '';
+      _factsBefore = await _facts();
+      if (!mounted) return;
+    }
     await _web.loadRequest(Uri.parse('$scheme://$_host/'));
   }
+
+  Future<String> _facts() => RouterSurvey.loginFacts('$_scheme://$_host', widget.profile.username, widget.profile.password)
+      .timeout(const Duration(seconds: 10), onTimeout: () => 'timeout');
 
   Future<void> _checkBlank() async {
     if (!mounted || _loading) return;
@@ -156,8 +168,10 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
 
   Future<void> _learn() async {
     setState(() => _learned = 0);
-    _learnLimit = Timer(const Duration(seconds: 75), () => _learnFailed());
+    _learnLimit = Timer(const Duration(seconds: 90), () => _learnFailed());
     try {
+      _factsAfter = await _facts();
+      if (!mounted) return;
       await _web.runJavaScript(RouterSurvey.script);
     } catch (_) {
       _learnFailed();
@@ -187,14 +201,21 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
     if (report is! String) return;
     _learnLimit?.cancel();
     setState(() => _learned = null);
-    final full = 'NetBig router report (${widget.profile.type.name}, $_scheme)\n$report';
+    var full = 'NetBig router report 2 (${widget.profile.type.name}, $_scheme)\n'
+        'Page asked for HTTP login: $_sentLogin\nBefore login:\n$_factsBefore\nAfter login:\n$_factsAfter\n$report';
+    final secret = widget.profile.password;
+    if (secret.length > 3) {
+      for (final form in {secret, Uri.encodeComponent(secret), base64Encode(utf8.encode(secret))}) {
+        full = full.replaceAll(form, '***');
+      }
+    }
     showDialog<void>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: Text(t('قرينا $pages صفحة', 'Read $pages pages')),
         content: Text(t(
-            'التقرير فيه أسماء الصفحات والأوامر بس، من غير باسوردات ولا أسماء شبكات. انسخه وابعته للي بيطوّر التطبيق.',
-            'The report has page and command names only, without passwords or network names. Copy it and send it to the developer.')),
+            'التقرير فيه كود صفحات الراوتر، وكل القيم اللي فيها زي الباسوردات وأسماء الشبكات متغطية. انسخه وابعته للي بيطوّر التطبيق.',
+            'The report has the router page code with values such as passwords and network names masked. Copy it and send it to the developer.')),
         actions: [
           FilledButton(
             onPressed: () async {

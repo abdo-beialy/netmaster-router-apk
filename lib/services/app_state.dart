@@ -92,6 +92,7 @@ class AppState extends ChangeNotifier {
 
   /// Updating in the background while the last known state is on screen.
   bool _quiet = false;
+  DateTime? _refreshedAt;
   RouterLink _link = RouterLink.offline;
   String _connectionMessage = '';
   String? _myIp;
@@ -426,6 +427,7 @@ class AppState extends ChangeNotifier {
     }
     _isRefreshing = false;
     _quiet = false;
+    _refreshedAt = DateTime.now();
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     final key = '$_kLinkPrefix${activeProfile!.id}';
@@ -796,6 +798,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     if (_login != null || _isRefreshing) return;
     // A short trip to another app must not look like a fresh start.
+    final last = _refreshedAt;
+    if (last != null && DateTime.now().difference(last) < const Duration(minutes: 2)) return;
     _quiet = true;
     _link == RouterLink.offline ? await connectActiveProfile(quiet: true) : await refreshAll();
   }

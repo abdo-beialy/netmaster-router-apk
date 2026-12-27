@@ -1,3 +1,5 @@
+import 'package:flutter/material.dart';
+import 'package:netmaster_router/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netmaster_router/models/router_models.dart';
 import 'package:netmaster_router/services/app_state.dart';
@@ -181,8 +183,8 @@ void main() {
   });
 
   test('Update fallback version matches pubspec release (no update loop)', () {
-    expect(AppUpdateService.currentVersion, '1.2.0');
-    expect(AppUpdateService.isNewerVersion('1.2.0', AppUpdateService.currentVersion), isFalse);
+    expect(AppUpdateService.currentVersion, '1.2.1');
+    expect(AppUpdateService.isNewerVersion('1.2.1', AppUpdateService.currentVersion), isFalse);
   });
 
   test('DZS wifi parser reads Broadcom JS vars and JSON', () {
@@ -239,5 +241,27 @@ void main() {
     expect(DzsZnidFtthDriver.sessionKeyOf("var sessionKey='846930886';"), '846930886');
     expect(DzsZnidFtthDriver.sessionKeyOf("loc += '&sessionKey=12345';"), '12345');
     expect(DzsZnidFtthDriver.sessionKeyOf('<html></html>'), isNull);
+  });
+
+  testWidgets('news from the router redraws one frame, not the whole app', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final state = AppState();
+    await tester.runAsync(() async {
+      await state.init();
+      await state.enableDemoMode();
+      await Future<void>.delayed(const Duration(seconds: 1));
+    });
+    await tester.pumpWidget(NetBigApp(state: state));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    final app = tester.widget(find.byType(MaterialApp));
+    await tester.runAsync(() => state.trustDevice(state.devices.first));
+    await tester.pump();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(tester.widget(find.byType(MaterialApp)), same(app));
+    // Tabs are built when first opened.
+    expect(find.byType(NavigationBar), findsOneWidget);
+    state.dispose();
+    await tester.pump(const Duration(hours: 1));
   });
 }
