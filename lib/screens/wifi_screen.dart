@@ -5,9 +5,11 @@ import '../models/router_models.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
 import 'admin_webview_screen.dart';
+import 'channel_analyzer_view.dart';
 
-/// Minimalist Wi-Fi tab (Tab 2).
-/// Strictly reads current SSID & password from the router before showing fields.
+/// Minimalist Wi-Fi tab (Tab 2) with two clean sub-views:
+/// 1. Wi-Fi Settings (strictly reads current SSID & password from router first)
+/// 2. Channel Analyzer (real 2.4 GHz & 5 GHz congestion scan & best channel recommendation)
 class WifiScreen extends StatefulWidget {
   final AppState state;
 
@@ -18,6 +20,8 @@ class WifiScreen extends StatefulWidget {
 }
 
 class _WifiScreenState extends State<WifiScreen> {
+  int _subTab = 0; // 0 = Settings, 1 = Channel Analyzer
+
   final _ssid24 = TextEditingController();
   final _pass24 = TextEditingController();
   final _ssid5 = TextEditingController();
@@ -69,6 +73,45 @@ class _WifiScreenState extends State<WifiScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isAr = widget.state.isArabic;
+
+    return Column(
+      children: [
+        // Clean segmented switcher: Wi-Fi Settings | Channel Analyzer
+        Container(
+          color: AppColors.surface,
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: _TopTabBtn(
+                  label: isAr ? 'إعدادات الشبكة' : 'Network Settings',
+                  selected: _subTab == 0,
+                  onTap: () => setState(() => _subTab = 0),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _TopTabBtn(
+                  label: isAr ? 'تحليل القنوات' : 'Channel Analyzer',
+                  selected: _subTab == 1,
+                  onTap: () => setState(() => _subTab = 1),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1, color: AppColors.border),
+        Expanded(
+          child: _subTab == 1
+              ? ChannelAnalyzerView(isArabic: isAr)
+              : _buildSettingsBody(context),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSettingsBody(BuildContext context) {
     final s = widget.state.s;
     final profile = widget.state.activeProfile;
     final wifi = widget.state.wifiConfig;
@@ -244,6 +287,38 @@ class _WifiScreenState extends State<WifiScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: Text(s.cancel)),
         ],
+      ),
+    );
+  }
+}
+
+class _TopTabBtn extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _TopTabBtn({required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Container(
+        height: 44,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? AppColors.primary : AppColors.background,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : AppColors.textSecondary,
+          ),
+        ),
       ),
     );
   }

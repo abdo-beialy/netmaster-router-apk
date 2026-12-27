@@ -3,7 +3,7 @@ class AppStrings {
 
   const AppStrings(this.isArabic);
 
-  String get appName => isArabic ? 'نت ماستر' : 'NetMaster';
+  String get appName => 'NetBig';
   String get unavailable => isArabic ? 'غير متاح' : 'Unavailable';
 
   // Navigation

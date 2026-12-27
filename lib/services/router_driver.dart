@@ -200,15 +200,17 @@ class LocalLanScanner {
 /// 1. Huawei FTTH ONT Driver (EG8145V5 / HG8245W5 / HG8245Q2)
 class HuaweiFtthDriver extends RouterDriver {
   final RouterHttpClient _http = RouterHttpClient();
+  String _scheme = 'http';
   String _randToken = '';
 
   HuaweiFtthDriver(super.profile);
 
-  Uri _uri(String path) => Uri.parse('http://${profile.gatewayIp}$path');
+  Uri _uri(String path) => Uri.parse('$_scheme://${profile.gatewayIp}$path');
 
   @override
   Future<DriverAuthResult> connect() async {
     try {
+      _scheme = await _http.detectScheme(profile.gatewayIp);
       final randRes = await _http.post(_uri('/asp/GetRandCount.asp'));
       _randToken = randRes.body.trim();
       final encodedPass = base64Encode(utf8.encode(profile.password));
@@ -220,18 +222,24 @@ class HuaweiFtthDriver extends RouterDriver {
         _uri('/login.cgi'),
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
-          'Referer': 'http://${profile.gatewayIp}/',
+          'Referer': '$_scheme://${profile.gatewayIp}/',
         },
         body: form,
       );
 
-      final ok = loginRes.isOk && !loginRes.body.toLowerCase().contains('loginfail');
+      final bodyLower = loginRes.body.toLowerCase();
+      final ok = loginRes.isOk &&
+          !bodyLower.contains('loginfail') &&
+          !bodyLower.contains('invalid') &&
+          !bodyLower.contains('password error');
       return DriverAuthResult(
         success: ok,
-        message: ok ? 'Connected to Huawei FTTH' : 'Authentication rejected — check username/password',
+        message: ok
+            ? 'Connected to Huawei FTTH ($_scheme)'
+            : 'Authentication rejected ($_scheme://${profile.gatewayIp} HTTP ${loginRes.statusCode})',
       );
     } catch (e) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp} ($e)');
     }
   }
 
@@ -373,13 +381,19 @@ class HuaweiFtthDriver extends RouterDriver {
   void dispose() => _http.close();
 }
 
-/// 2. DZS / Dasan Zhone ZNID FTTH Driver
+/// 2. DZS / Dasan Zhone ZNID FTTH Driver (STC Fiber 192.168.100.1 / 192.168.1.1)
 class DzsZnidFtthDriver extends RouterDriver {
   final RouterHttpClient _http = RouterHttpClient();
+  String _scheme = 'http';
+  Map<String, String> _authHeaders = {};
 
   DzsZnidFtthDriver(super.profile);
 
-  Uri _uri(String path) => Uri.parse('http://${profile.gatewayIp}$path');
+  Uri _uri(String path) {
+    final normalized = path.startsWith('/') ? path : '/$path';
+    return Uri.parse('$_scheme://${profile.gatewayIp}$normalized');
+  }
+
   Map<String, String> get _basicAuth => {
         'Authorization': 'Basic ${base64Encode(utf8.encode('${profile.username}:${profile.password}'))}',
       };
@@ -387,28 +401,103 @@ class DzsZnidFtthDriver extends RouterDriver {
   @override
   Future<DriverAuthResult> connect() async {
     try {
-      final res = await _http.get(_uri('/'), headers: _basicAuth);
-      if (res.isOk) {
-        return const DriverAuthResult(success: true, message: 'Connected to DZS ZNID FTTH');
+      _scheme = await _http.detectScheme(profile.gatewayIp);
+      final probe = await _http.get(_uri('/'));
+
+      // 1. Handle HTTP 401 Digest or Basic challenge
+      if (probe.statusCode == 401) {
+        final wwwAuth = probe.headers['www-authenticate'] ?? '';
+        if (wwwAuth.toLowerCase().startsWith('digest')) {
+          final digest = RouterHttpClient.buildDigestAuthHeader(
+            wwwAuthenticate: wwwAuth,
+            username: profile.username,
+            password: profile.password,
+            method: 'GET',
+            uriPath: '/',
+          );
+          if (digest != null) {
+            final res = await _http.get(_uri('/'), headers: {'Authorization': digest});
+            if (res.isOk) {
+              _authHeaders = {'Authorization': digest};
+              return DriverAuthResult(success: true, message: 'Connected via Digest ($_scheme)');
+            }
+          }
+          return DriverAuthResult(success: false, message: 'Login rejected ($_scheme Digest 401)');
+        }
+
+        final basicRes = await _http.get(_uri('/'), headers: _basicAuth);
+        if (basicRes.isOk) {
+          _authHeaders = _basicAuth;
+          return DriverAuthResult(success: true, message: 'Connected via Basic ($_scheme)');
+        }
+        return DriverAuthResult(success: false, message: 'Login rejected ($_scheme Basic ${basicRes.statusCode})');
       }
-      final postRes = await _http.post(
-        _uri('/login.cgi'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'username=${Uri.encodeComponent(profile.username)}&password=${Uri.encodeComponent(profile.password)}',
-      );
+
+      // 2. Handle HTML login form (auto-parse action & input names from DZS/STC page)
+      final form = RouterHttpClient.parseHtmlLoginForm(probe.body);
+      if (form != null) {
+        final fields = <String, String>{...form.hiddenFields};
+        if (form.usernameField != null) fields[form.usernameField!] = profile.username;
+        if (form.passwordField != null) fields[form.passwordField!] = profile.password;
+
+        final encodedBody = fields.entries
+            .map((e) => '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}')
+            .join('&');
+
+        final postRes = await _http.post(
+          _uri(form.actionPath),
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Referer': '$_scheme://${profile.gatewayIp}/',
+          },
+          body: encodedBody,
+        );
+        final lower = postRes.body.toLowerCase();
+        final failed = lower.contains('incorrect') ||
+            lower.contains('invalid') ||
+            lower.contains('login fail') ||
+            lower.contains('wrong password') ||
+            lower.contains('type="password"');
+        if (postRes.isOk && !failed) {
+          return DriverAuthResult(success: true, message: 'Connected via Form (${form.actionPath})');
+        }
+        return DriverAuthResult(
+          success: false,
+          message: 'Login rejected (Form ${form.actionPath} HTTP ${postRes.statusCode})',
+        );
+      }
+
+      // 3. Fallback: try DZS GPON classic endpoints (/GponForm/LoginForm and /login.cgi)
+      for (final endpoint in ['/GponForm/LoginForm', '/login.cgi']) {
+        try {
+          final postRes = await _http.post(
+            _uri(endpoint),
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'Referer': '$_scheme://${profile.gatewayIp}/',
+            },
+            body: 'XWebPageName=index&username=${Uri.encodeComponent(profile.username)}&password=${Uri.encodeComponent(profile.password)}',
+          );
+          final lower = postRes.body.toLowerCase();
+          if (postRes.isOk && !lower.contains('incorrect') && !lower.contains('invalid') && !lower.contains('login fail')) {
+            return DriverAuthResult(success: true, message: 'Connected to DZS ZNID ($endpoint)');
+          }
+        } catch (_) {}
+      }
+
       return DriverAuthResult(
-        success: postRes.isOk,
-        message: postRes.isOk ? 'Connected to DZS ZNID FTTH' : 'Login failed (HTTP ${postRes.statusCode})',
+        success: false,
+        message: 'Login failed ($_scheme://${profile.gatewayIp} HTTP ${probe.statusCode})',
       );
-    } catch (_) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
+    } catch (e) {
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp} ($e)');
     }
   }
 
   @override
   Future<List<ConnectedDevice>> fetchDevices() async {
     try {
-      final res = await _http.get(_uri('/dhcpinfo.html'), headers: _basicAuth);
+      final res = await _http.get(_uri('/dhcpinfo.html'), headers: _authHeaders);
       final macRegex = RegExp(r'([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})');
       final ipRegex = RegExp(r'\b192\.168\.\d{1,3}\.\d{1,3}\b');
       final list = <ConnectedDevice>[];
@@ -438,7 +527,7 @@ class DzsZnidFtthDriver extends RouterDriver {
   @override
   Future<LineStats> fetchLineStats() async {
     try {
-      final res = await _http.get(_uri('/gpon_status.html'), headers: _basicAuth);
+      final res = await _http.get(_uri('/gpon_status.html'), headers: _authHeaders);
       if (!res.isOk) return const LineStats(lineType: 'FTTH');
       final rxM = RegExp(r'Rx\s*Power[^-\d]*(-?\d+\.?\d*)', caseSensitive: false).firstMatch(res.body);
       final txM = RegExp(r'Tx\s*Power[^-\d]*(-?\d+\.?\d*)', caseSensitive: false).firstMatch(res.body);
@@ -457,7 +546,7 @@ class DzsZnidFtthDriver extends RouterDriver {
   @override
   Future<WifiConfig> fetchWifiConfig() async {
     try {
-      final res = await _http.get(_uri('/wlcfg.html'), headers: _basicAuth);
+      final res = await _http.get(_uri('/wlcfg.html'), headers: _authHeaders);
       if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
       final ssidM = RegExp(r'wlSsid\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(res.body);
       final passM = RegExp(r'wlWpaPsk\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(res.body);
@@ -478,7 +567,7 @@ class DzsZnidFtthDriver extends RouterDriver {
     try {
       final res = await _http.get(
         _uri('/wlmacflt.cmd?action=${block ? 'add' : 'remove'}&wlFltMacAddr=${Uri.encodeComponent(mac)}'),
-        headers: _basicAuth,
+        headers: _authHeaders,
       );
       return res.isOk;
     } catch (_) {
@@ -491,7 +580,7 @@ class DzsZnidFtthDriver extends RouterDriver {
     try {
       final res = await _http.post(
         _uri('/qoscls.cmd'),
-        headers: {..._basicAuth, 'Content-Type': 'application/x-www-form-urlencoded'},
+        headers: {..._authHeaders, 'Content-Type': 'application/x-www-form-urlencoded'},
         body: 'action=add&srcIp=$ip&rateDown=${downMbps * 1024}&rateUp=${upMbps * 1024}',
       );
       return res.isOk;
@@ -506,7 +595,7 @@ class DzsZnidFtthDriver extends RouterDriver {
     try {
       final res = await _http.post(
         _uri('/wlcfg.wl'),
-        headers: {..._basicAuth, 'Content-Type': 'application/x-www-form-urlencoded'},
+        headers: {..._authHeaders, 'Content-Type': 'application/x-www-form-urlencoded'},
         body: 'wlSsid=${Uri.encodeComponent(config.ssid24!)}&wlWpaPsk=${Uri.encodeComponent(config.password24!)}',
       );
       return res.isOk;
@@ -518,7 +607,7 @@ class DzsZnidFtthDriver extends RouterDriver {
   @override
   Future<bool> reboot() async {
     try {
-      final res = await _http.get(_uri('/rebootinfo.cgi'), headers: _basicAuth);
+      final res = await _http.get(_uri('/rebootinfo.cgi'), headers: _authHeaders);
       return res.isOk;
     } catch (_) {
       return false;

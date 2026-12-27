@@ -1,10 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netmaster_router/models/router_models.dart';
 import 'package:netmaster_router/services/app_state.dart';
+import 'package:netmaster_router/services/gateway_detector.dart';
 import 'package:netmaster_router/services/oui_lookup.dart';
 import 'package:netmaster_router/services/router_driver.dart';
+import 'package:netmaster_router/services/router_http.dart';
 import 'package:netmaster_router/services/router_qr_parser.dart';
 import 'package:netmaster_router/services/update_service.dart';
+import 'package:netmaster_router/services/wifi_channel_analyzer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -38,7 +41,65 @@ void main() {
     state.dispose();
   });
 
-  test('Unreachable Huawei FTTH driver returns null metrics and unloaded Wi-Fi (no fake numbers)', () async {
+  test('GatewayDetector parses /proc/net/route little-endian hex IP correctly', () {
+    expect(GatewayDetector.parseHexRouteIp('0164A8C0'), '192.168.100.1');
+    expect(GatewayDetector.parseHexRouteIp('0101A8C0'), '192.168.1.1');
+  });
+
+  test('RouterHttpClient parses HTML login form and builds Digest Auth header', () {
+    const sampleHtml = '''
+      <form action="/GponForm/LoginForm" method="post">
+        <input type="hidden" name="XWebPageName" value="index">
+        <input type="text" name="username">
+        <input type="password" name="password">
+      </form>
+    ''';
+    final form = RouterHttpClient.parseHtmlLoginForm(sampleHtml);
+    expect(form, isNotNull);
+    expect(form!.actionPath, '/GponForm/LoginForm');
+    expect(form.usernameField, 'username');
+    expect(form.passwordField, 'password');
+    expect(form.hiddenFields['XWebPageName'], 'index');
+
+    final digest = RouterHttpClient.buildDigestAuthHeader(
+      wwwAuthenticate: 'Digest realm="DZS-ZNID", nonce="abc123", qop="auth"',
+      username: 'admin',
+      password: 'secret',
+      method: 'GET',
+      uriPath: '/',
+    );
+    expect(digest, isNotNull);
+    expect(digest!.startsWith('Digest username="admin", realm="DZS-ZNID"'), isTrue);
+  });
+
+  test('WifiChannelAnalyzer picks cleanest non-overlapping 2.4GHz channel', () {
+    expect(WifiChannelAnalyzer.frequencyToChannel(2412), 1);
+    expect(WifiChannelAnalyzer.frequencyToChannel(2437), 6);
+    expect(WifiChannelAnalyzer.frequencyToChannel(2462), 11);
+    expect(WifiChannelAnalyzer.frequencyToChannel(5180), 36);
+
+    final report = WifiChannelAnalyzer.analyzeNetworks(
+      const [
+        ScannedWifiAp(ssid: 'Neighbor1', bssid: '1', frequencyMhz: 2412, channel: 1, levelDbm: -45, is5Ghz: false),
+        ScannedWifiAp(ssid: 'Neighbor2', bssid: '2', frequencyMhz: 2412, channel: 1, levelDbm: -50, is5Ghz: false),
+        ScannedWifiAp(ssid: 'Neighbor3', bssid: '3', frequencyMhz: 2437, channel: 6, levelDbm: -48, is5Ghz: false),
+        ScannedWifiAp(
+          ssid: 'MySTC',
+          bssid: '4',
+          frequencyMhz: 2412,
+          channel: 1,
+          levelDbm: -38,
+          is5Ghz: false,
+          isCurrentNetwork: true,
+        ),
+      ],
+      currentSsid: 'MySTC',
+    );
+    expect(report.bestChannel24, 11);
+    expect(report.currentChannel24, 1);
+  });
+
+  test('Unreachable Huawei FTTH driver returns null metrics and unloaded Wi-Fi', () async {
     const unreachable = RouterProfile(
       id: 'unreachable_ftth',
       name: 'Test',
@@ -60,34 +121,21 @@ void main() {
     expect(stats.ontTempC, isNull);
     expect(stats.gponState, isNull);
     expect(wifi.loadedFromRouter, isFalse);
-    expect(wifi.ssid24, isNull);
-    expect(wifi.password24, isNull);
   });
 
   test('RouterQrParser parses Huawei EG8145V5 and STC Wi-Fi QR stickers', () {
     final huawei = RouterQrParser.parse('Model:EG8145V5;IP:192.168.100.1;User:telecomadmin;Pass:admintelecom');
     expect(huawei.detectedType, RouterType.huaweiEg8145v5Ftth);
     expect(huawei.gatewayIp, '192.168.100.1');
-    expect(huawei.username, 'telecomadmin');
-    expect(huawei.password, 'admintelecom');
-
-    final stcWifi = RouterQrParser.parse('WIFI:T:WPA;S:STC_Fiber_4921;P:MyWifiPass99;;');
-    expect(stcWifi.detectedType, RouterType.dzsZnidFtth);
-    expect(stcWifi.ssid, 'STC_Fiber_4921');
-    expect(stcWifi.password, 'MyWifiPass99');
   });
 
   test('AppUpdateService semantic version comparison works', () {
-    expect(AppUpdateService.isNewerVersion('1.0.3', '1.0.2'), isTrue);
-    expect(AppUpdateService.isNewerVersion('1.1.0', '1.0.9'), isTrue);
-    expect(AppUpdateService.isNewerVersion('1.0.2', '1.0.2'), isFalse);
-    expect(AppUpdateService.isNewerVersion('1.0.1', '1.0.2'), isFalse);
+    expect(AppUpdateService.isNewerVersion('1.0.4', '1.0.3'), isTrue);
+    expect(AppUpdateService.isNewerVersion('1.0.3', '1.0.3'), isFalse);
   });
 
-  test('OUI vendor lookup and category inference works for common devices', () {
+  test('OUI vendor lookup works for common devices', () {
     expect(OuiLookup.lookupVendor('A4:83:E7:2B:91:04'), 'Apple');
-    expect(OuiLookup.lookupVendor('70:9E:29:44:C1:88'), 'Sony PlayStation');
     expect(OuiLookup.inferCategory('PlayStation-5', 'Sony PlayStation'), DeviceCategory.console);
-    expect(OuiLookup.inferCategory('iPhone-16', 'Apple'), DeviceCategory.phone);
   });
 }

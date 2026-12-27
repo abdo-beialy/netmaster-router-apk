@@ -22,6 +22,7 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
+      fontFamily: 'IBMPlexSansArabic',
       scaffoldBackgroundColor: AppColors.background,
       colorScheme: const ColorScheme.light(
         primary: AppColors.primary,
@@ -45,6 +46,7 @@ class AppTheme {
         scrolledUnderElevation: 0.5,
         centerTitle: false,
         titleTextStyle: TextStyle(
+          fontFamily: 'IBMPlexSansArabic',
           fontSize: 20,
           fontWeight: FontWeight.w700,
           color: AppColors.textPrimary,

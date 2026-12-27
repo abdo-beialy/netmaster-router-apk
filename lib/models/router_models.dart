@@ -34,12 +34,12 @@ extension RouterTypeMeta on RouterType {
   String get defaultGateway {
     switch (this) {
       case RouterType.huaweiEg8145v5Ftth:
+      case RouterType.dzsZnidFtth:
         return '192.168.100.1';
       case RouterType.huawei5gHilink:
         return '192.168.8.1';
       case RouterType.zte5gCpe:
         return '192.168.0.1';
-      case RouterType.dzsZnidFtth:
       case RouterType.zteVdsl:
       case RouterType.huaweiVdsl:
       case RouterType.tpLink:

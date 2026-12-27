@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/router_models.dart';
 import '../services/app_state.dart';
+import '../services/gateway_detector.dart';
 import '../services/router_driver.dart';
 import '../services/router_qr_parser.dart';
 import '../theme/app_theme.dart';
@@ -130,18 +131,32 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
   bool _showGatewayField = false;
 
   bool _isConnecting = false;
+  String? _detectedGateway;
   String? _friendlyError;
   String? _friendlyActionHint;
+  String? _technicalDiagnostic;
+  bool _showDiagnostic = false;
 
   @override
   void initState() {
     super.initState();
     _applySelectedDefaults(_selected);
+    _detectGateway();
+  }
+
+  Future<void> _detectGateway() async {
+    final gw = await GatewayDetector.detectGatewayIp();
+    if (!mounted || gw == null) return;
+    setState(() {
+      _detectedGateway = gw;
+      _gatewayCtrl.text = gw;
+    });
   }
 
   void _applySelectedDefaults(_RouterVisualOption opt) {
     _userCtrl.text = opt.type.defaultUsername;
-    _gatewayCtrl.text = opt.type.defaultGateway;
+    // Prefer the real auto-detected Wi-Fi gateway over hardcoded model defaults
+    _gatewayCtrl.text = _detectedGateway ?? opt.type.defaultGateway;
   }
 
   @override
@@ -244,6 +259,8 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
 
     setState(() {
       _isConnecting = false;
+      _technicalDiagnostic = result.message;
+      _showDiagnostic = false;
       if (isAuthError) {
         _friendlyError = isAr
             ? 'اسم المستخدم أو كلمة السر غير صحيحة'
@@ -458,12 +475,33 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
           ),
           const Spacer(),
           WifiConnectIllustration(type: _selected.type),
+          if (_detectedGateway != null) ...[
+            const SizedBox(height: 20),
+            Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.successBg,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  isAr
+                      ? 'تم اكتشاف عنوان الراوتر تلقائياً: $_detectedGateway'
+                      : 'Auto-detected router gateway: $_detectedGateway',
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.success),
+                ),
+              ),
+            ),
+          ],
           const Spacer(),
           SizedBox(
             width: double.infinity,
             height: 56,
             child: FilledButton(
-              onPressed: () => setState(() => _step = 2),
+              onPressed: () async {
+                await _detectGateway();
+                if (mounted) setState(() => _step = 2);
+              },
               child: Text(isAr ? 'متصل بالواي فاي — التالي' : 'Connected — Next', style: const TextStyle(fontSize: 17)),
             ),
           ),
@@ -588,6 +626,23 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
               _friendlyActionHint ?? '',
               style: Theme.of(context).textTheme.bodyLarge,
             ),
+            if (_technicalDiagnostic != null) ...[
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () => setState(() => _showDiagnostic = !_showDiagnostic),
+                child: Text(
+                  _showDiagnostic
+                      ? (isAr ? 'إخفاء التفاصيل التقنية' : 'Hide technical details')
+                      : (isAr ? 'عرض التفاصيل التقنية' : 'Show technical details'),
+                  style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
+                ),
+              ),
+              if (_showDiagnostic)
+                SelectableText(
+                  _technicalDiagnostic!,
+                  style: const TextStyle(fontSize: 12.5, color: AppColors.textMuted, fontFamily: 'monospace'),
+                ),
+            ],
             const Spacer(),
             SizedBox(
               width: double.infinity,
