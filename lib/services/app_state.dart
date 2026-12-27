@@ -371,6 +371,10 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
+  Future<bool> changeWifiChannel(int channel, {bool is5Ghz = false}) async {
+    return await (_driver?.setWifiChannel(channel, is5Ghz: is5Ghz) ?? Future.value(false));
+  }
+
   Future<bool> rebootRouter() async {
     return await (_driver?.reboot() ?? Future.value(false));
   }

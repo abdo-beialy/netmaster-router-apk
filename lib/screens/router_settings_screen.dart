@@ -2,34 +2,15 @@ import 'package:flutter/material.dart';
 
 import '../models/router_models.dart';
 import '../services/app_state.dart';
-import '../services/update_service.dart';
 import '../theme/app_theme.dart';
 import 'add_router_wizard.dart';
 import 'admin_webview_screen.dart';
 
-/// Minimalist Router tab (Tab 3).
-/// Replaces the old Line Health & Routers tabs:
-/// - Two clean line rows: Fiber/Line Signal + Uptime (with plain explanations)
-/// - Router controls: Official Admin Panel, Reboot
-/// - Saved Routers + Add Router Wizard
-/// - In-App Update check + Language toggle
+/// Dedicated Router tab (Tab 3): Line status, Official Admin Panel, Reboot, and Saved Routers.
 class RouterSettingsScreen extends StatelessWidget {
   final AppState state;
-  final AppUpdateInfo? availableUpdate;
-  final bool isCheckingUpdate;
-  final double? updateProgress;
-  final VoidCallback onCheckUpdate;
-  final VoidCallback onInstallUpdate;
 
-  const RouterSettingsScreen({
-    super.key,
-    required this.state,
-    required this.availableUpdate,
-    required this.isCheckingUpdate,
-    required this.updateProgress,
-    required this.onCheckUpdate,
-    required this.onInstallUpdate,
-  });
+  const RouterSettingsScreen({super.key, required this.state});
 
   @override
   Widget build(BuildContext context) {
@@ -38,7 +19,6 @@ class RouterSettingsScreen extends StatelessWidget {
     final profile = state.activeProfile;
     final stats = state.lineStats;
 
-    // Pick the primary signal reading based on router line type (strictly honest: null => "غير متاح")
     final String signalTitle;
     final String signalValue;
     final String signalHint;
@@ -64,17 +44,12 @@ class RouterSettingsScreen extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.only(bottom: 36),
       children: [
-        // Section 1: Two clean lines (Fiber/Line Signal + Uptime)
         _SectionHeader(title: isAr ? 'حالة الخط' : 'Line Status'),
         Container(
           color: AppColors.surface,
           child: Column(
             children: [
-              _MetricLineRow(
-                title: signalTitle,
-                value: signalValue,
-                explanation: signalHint,
-              ),
+              _MetricLineRow(title: signalTitle, value: signalValue, explanation: signalHint),
               const Divider(height: 1, indent: 24, endIndent: 24, color: AppColors.border),
               _MetricLineRow(
                 title: isAr ? 'وقت التشغيل' : 'Uptime',
@@ -85,9 +60,8 @@ class RouterSettingsScreen extends StatelessWidget {
           ),
         ),
 
-        // Section 2: Router Controls
         if (profile != null) ...[
-          _SectionHeader(title: isAr ? 'إعدادات الراوتر' : 'Router Controls'),
+          _SectionHeader(title: isAr ? 'التحكم في الراوتر' : 'Router Controls'),
           Container(
             color: AppColors.surface,
             child: Column(
@@ -119,7 +93,6 @@ class RouterSettingsScreen extends StatelessWidget {
           ),
         ],
 
-        // Section 3: Saved Routers
         _SectionHeader(title: s.myRouters),
         Container(
           color: AppColors.surface,
@@ -147,83 +120,6 @@ class RouterSettingsScreen extends StatelessWidget {
                     ),
                   );
                 },
-              ),
-            ],
-          ),
-        ),
-
-        // Section 4: App Updates & Language
-        _SectionHeader(title: isAr ? 'التطبيق والتحديثات' : 'App & Updates'),
-        Container(
-          color: AppColors.surface,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                isAr ? 'تحديث التطبيق' : 'App Update',
-                                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                availableUpdate != null
-                                    ? (isAr
-                                        ? 'تتوفر نسخة جديدة v${availableUpdate!.latestVersion} (الحالية v${AppUpdateService.currentVersion})'
-                                        : 'New version v${availableUpdate!.latestVersion} available (current v${AppUpdateService.currentVersion})')
-                                    : (isAr
-                                        ? 'النسخة الحالية v${AppUpdateService.currentVersion}'
-                                        : 'Current version v${AppUpdateService.currentVersion}'),
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        if (availableUpdate != null)
-                          FilledButton(
-                            onPressed: updateProgress != null ? null : onInstallUpdate,
-                            child: Text(
-                              updateProgress != null
-                                  ? '${(updateProgress! * 100).round()}%'
-                                  : (isAr ? 'تحديث الآن' : 'Update'),
-                            ),
-                          )
-                        else
-                          OutlinedButton(
-                            onPressed: isCheckingUpdate ? null : onCheckUpdate,
-                            child: Text(
-                              isCheckingUpdate
-                                  ? (isAr ? 'جاري الفحص...' : 'Checking...')
-                                  : (isAr ? 'فحص التحديثات' : 'Check'),
-                            ),
-                          ),
-                      ],
-                    ),
-                    if (updateProgress != null) ...[
-                      const SizedBox(height: 12),
-                      LinearProgressIndicator(value: updateProgress, minHeight: 5),
-                    ],
-                  ],
-                ),
-              ),
-              const Divider(height: 1, indent: 24, endIndent: 24, color: AppColors.border),
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
-                title: Text(s.language, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                trailing: Text(
-                  isAr ? 'العربية' : 'English',
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.primary),
-                ),
-                onTap: state.toggleLanguage,
               ),
             ],
           ),
@@ -271,11 +167,7 @@ class _SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 10),
       child: Text(
         title,
-        style: const TextStyle(
-          fontSize: 14,
-          fontWeight: FontWeight.w700,
-          color: AppColors.textMuted,
-        ),
+        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textMuted),
       ),
     );
   }

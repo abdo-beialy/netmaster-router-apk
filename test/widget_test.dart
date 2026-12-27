@@ -97,6 +97,18 @@ void main() {
     );
     expect(report.bestChannel24, 11);
     expect(report.currentChannel24, 1);
+
+    // 5 GHz regression: 80 MHz neighbor centered on Ch 42 occupies Ch 36..48;
+    // user's own clean Ch 155 must NOT be told to move to crowded Ch 36!
+    final report5 = WifiChannelAnalyzer.analyzeNetworks(
+      const [
+        ScannedWifiAp(ssid: 'Ph.Mohammad', bssid: '10', frequencyMhz: 5210, channel: 42, channelWidthMhz: 80, levelDbm: -75, is5Ghz: true),
+        ScannedWifiAp(ssid: 'Beialy 5G', bssid: '11', frequencyMhz: 5775, channel: 155, channelWidthMhz: 40, levelDbm: -68, is5Ghz: true, isCurrentNetwork: true),
+      ],
+      currentSsid: 'Beialy 5G',
+    );
+    expect(report5.channels5.firstWhere((s) => s.channel == 36).interferenceScore, greaterThan(0));
+    expect(report5.bestChannel5, 155);
   });
 
   test('Unreachable Huawei FTTH driver returns null metrics and unloaded Wi-Fi', () async {

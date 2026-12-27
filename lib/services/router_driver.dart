@@ -32,6 +32,7 @@ abstract class RouterDriver {
   Future<bool> setDeviceBlocked(String mac, bool block);
   Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps);
   Future<bool> updateWifiConfig(WifiConfig config);
+  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async => false;
   Future<bool> reboot();
   void dispose() {}
 }
@@ -90,28 +91,28 @@ class RouterDriverFactory {
               combined.contains('hg8245') ||
               combined.contains('getrandcount.asp') ||
               combined.contains('ont')) {
-            return (gatewayIp: ip, detectedType: RouterType.huaweiEg8145v5Ftth, banner: 'Huawei FTTH ONT ($ip)');
+            return (gatewayIp: ip, detectedType: RouterType.huaweiEg8145v5Ftth, banner: 'Huawei EG8145V5');
           }
           if (combined.contains('znid') || combined.contains('zhone') || combined.contains('dzs') || combined.contains('dasan')) {
-            return (gatewayIp: ip, detectedType: RouterType.dzsZnidFtth, banner: 'DZS ZNID FTTH ($ip)');
+            return (gatewayIp: ip, detectedType: RouterType.dzsZnidFtth, banner: 'DZS ZNID GPON');
           }
           if (combined.contains('hilink') || combined.contains('mobilewifi') || combined.contains('sestokinfo')) {
-            return (gatewayIp: ip, detectedType: RouterType.huawei5gHilink, banner: 'Huawei 5G/4G HiLink ($ip)');
+            return (gatewayIp: ip, detectedType: RouterType.huawei5gHilink, banner: 'Huawei 5G CPE');
           }
           if (combined.contains('mc801') || combined.contains('mc888') || combined.contains('goform_get_cmd_process')) {
-            return (gatewayIp: ip, detectedType: RouterType.zte5gCpe, banner: 'ZTE 5G CPE ($ip)');
+            return (gatewayIp: ip, detectedType: RouterType.zte5gCpe, banner: 'ZTE 5G CPE');
           }
           if (combined.contains('h168n') || combined.contains('h188a') || combined.contains('zxhn') || combined.contains('zte')) {
-            return (gatewayIp: ip, detectedType: RouterType.zteVdsl, banner: 'ZTE ZXHN VDSL ($ip)');
+            return (gatewayIp: ip, detectedType: RouterType.zteVdsl, banner: 'ZTE ZXHN H168N / H188A');
           }
           if (combined.contains('hg630') || combined.contains('hg633') || combined.contains('dg8045') || combined.contains('huawei')) {
-            return (gatewayIp: ip, detectedType: RouterType.huaweiVdsl, banner: 'Huawei VDSL ($ip)');
+            return (gatewayIp: ip, detectedType: RouterType.huaweiVdsl, banner: 'Huawei HG630 / DG8045');
           }
           if (combined.contains('tp-link') || combined.contains('archer') || combined.contains('vn020')) {
-            return (gatewayIp: ip, detectedType: RouterType.tpLink, banner: 'TP-Link Router ($ip)');
+            return (gatewayIp: ip, detectedType: RouterType.tpLink, banner: 'TP-Link');
           }
           if (res.isOk) {
-            return (gatewayIp: ip, detectedType: RouterType.genericLan, banner: 'Router at $ip');
+            return (gatewayIp: ip, detectedType: RouterType.genericLan, banner: 'Router ($ip)');
           }
         } catch (_) {}
       }
@@ -120,80 +121,116 @@ class RouterDriverFactory {
     }
 
     return (
-      gatewayIp: gw ?? '192.168.1.1',
+      gatewayIp: gw ?? '192.168.100.1',
       detectedType: RouterType.genericLan,
-      banner: 'Local Network (${gw ?? '192.168.1.1'})',
+      banner: 'Router (${gw ?? '192.168.100.1'})',
     );
   }
 }
 
-/// Shared local ARP + parallel port subnet scanner that works on ANY router
+/// Real local subnet scanner that discovers phones, TVs, consoles, and laptops on Android
+/// using fast batched ICMP ping + `ip neigh` / ARP table lookup (excluding the router gateway).
 class LocalLanScanner {
   static Future<List<ConnectedDevice>> scanLocalSubnet(String gatewayIp) async {
-    final devices = <String, ConnectedDevice>{};
+    final ipToMac = <String, String>{};
+    final aliveIps = <String>{};
 
+    // 1. Fast batched ICMP ping sweep across common DHCP range (.2..254)
+    final parts = gatewayIp.split('.');
+    if (parts.length == 4) {
+      final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
+      const batchSize = 32;
+      for (var start = 2; start <= 254; start += batchSize) {
+        final end = (start + batchSize - 1).clamp(2, 254);
+        final batch = <Future<void>>[];
+        for (var i = start; i <= end; i++) {
+          final ip = '$prefix.$i';
+          if (ip == gatewayIp) continue;
+          batch.add(_pingHost(ip).then((alive) {
+            if (alive) aliveIps.add(ip);
+          }));
+        }
+        await Future.wait(batch);
+      }
+    }
+
+    // 2. Read neighbor table via `ip neigh` (works on modern Android even when /proc/net/arp is restricted)
     try {
-      final arpFile = File('/proc/net/arp');
-      if (await arpFile.exists()) {
-        final lines = await arpFile.readAsLines();
-        for (final line in lines.skip(1)) {
-          final parts = line.trim().split(RegExp(r'\s+'));
-          if (parts.length >= 4) {
-            final ip = parts[0];
-            final mac = parts[3].toUpperCase();
-            if (mac != '00:00:00:00:00:00' && mac.contains(':')) {
-              final vendor = OuiLookup.lookupVendor(mac);
-              devices[mac] = ConnectedDevice(
-                mac: mac,
-                ip: ip,
-                hostname: ip == gatewayIp ? 'Gateway Router' : vendor,
-                vendor: vendor,
-                category: OuiLookup.inferCategory(vendor, vendor),
-                isOnline: true,
-                connectionType: 'LAN / Wi-Fi',
-              );
+      final res = await Process.run('ip', ['neigh']).timeout(const Duration(seconds: 2));
+      if (res.exitCode == 0) {
+        final out = '${res.stdout}';
+        for (final line in out.split('\n')) {
+          final m = RegExp(r'^(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:]{17})').firstMatch(line.trim());
+          if (m != null) {
+            final ip = m.group(1)!;
+            final mac = m.group(2)!.toUpperCase();
+            if (ip != gatewayIp && mac != '00:00:00:00:00:00') {
+              ipToMac[ip] = mac;
+              aliveIps.add(ip);
             }
           }
         }
       }
     } catch (_) {}
 
-    final parts = gatewayIp.split('.');
-    if (parts.length == 4) {
-      final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-      final futures = <Future<void>>[];
-      for (var i = 1; i <= 40; i++) {
-        final targetIp = '$prefix.$i';
-        futures.add(_probeHost(targetIp).then((alive) {
-          if (alive && !devices.values.any((d) => d.ip == targetIp)) {
-            final pseudoMac = '02:00:00:${parts[2].padLeft(2, '0')}:${i.toRadixString(16).padLeft(2, '0').toUpperCase()}:01';
-            devices[pseudoMac] = ConnectedDevice(
-              mac: pseudoMac,
-              ip: targetIp,
-              hostname: targetIp == gatewayIp ? 'Router Gateway' : 'Device $targetIp',
-              vendor: targetIp == gatewayIp ? 'Home Gateway' : 'LAN Host',
-              category: DeviceCategory.unknown,
-              isOnline: true,
-              connectionType: 'Wi-Fi / LAN',
-            );
+    // 3. Fallback: read /proc/net/arp if readable
+    try {
+      final arpFile = File('/proc/net/arp');
+      if (await arpFile.exists()) {
+        final lines = await arpFile.readAsLines();
+        for (final line in lines.skip(1)) {
+          final cols = line.trim().split(RegExp(r'\s+'));
+          if (cols.length >= 4) {
+            final ip = cols[0];
+            final mac = cols[3].toUpperCase();
+            if (ip != gatewayIp && mac != '00:00:00:00:00:00' && mac.contains(':')) {
+              ipToMac[ip] = mac;
+              aliveIps.add(ip);
+            }
           }
-        }));
+        }
       }
-      await Future.wait(futures);
+    } catch (_) {}
+
+    // 4. Build clean device list with OUI vendor + reverse DNS hostname where available
+    final devices = <ConnectedDevice>[];
+    final sortedIps = aliveIps.toList()
+      ..sort((a, b) {
+        final la = int.tryParse(a.split('.').last) ?? 0;
+        final lb = int.tryParse(b.split('.').last) ?? 0;
+        return la.compareTo(lb);
+      });
+
+    for (final ip in sortedIps) {
+      final mac = ipToMac[ip] ?? 'IP-$ip';
+      final vendor = ipToMac.containsKey(ip) ? OuiLookup.lookupVendor(mac) : 'Connected Device';
+      String host = '';
+      try {
+        final rev = await InternetAddress(ip).reverse().timeout(const Duration(milliseconds: 250));
+        if (rev.host != ip) host = rev.host;
+      } catch (_) {}
+
+      devices.add(ConnectedDevice(
+        mac: mac,
+        ip: ip,
+        hostname: host.isNotEmpty ? host : (vendor != 'Unknown Device' ? vendor : 'Device $ip'),
+        vendor: vendor,
+        category: OuiLookup.inferCategory(host, vendor),
+        isOnline: true,
+        connectionType: 'Wi-Fi / LAN',
+      ));
     }
 
-    return devices.values.toList();
+    return devices;
   }
 
-  static Future<bool> _probeHost(String ip) async {
-    for (final port in [80, 443, 53, 8080, 62078]) {
-      try {
-        final socket = await Socket.connect(ip, port, timeout: const Duration(milliseconds: 220));
-        socket.destroy();
-        return true;
-      } catch (_) {}
+  static Future<bool> _pingHost(String ip) async {
+    try {
+      final res = await Process.run('ping', ['-c', '1', '-W', '1', ip]).timeout(const Duration(milliseconds: 1200));
+      return res.exitCode == 0;
+    } catch (_) {
+      return false;
     }
-    return false;
   }
 }
 

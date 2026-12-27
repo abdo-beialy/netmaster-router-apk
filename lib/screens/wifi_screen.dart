@@ -104,7 +104,7 @@ class _WifiScreenState extends State<WifiScreen> {
         const Divider(height: 1, color: AppColors.border),
         Expanded(
           child: _subTab == 1
-              ? ChannelAnalyzerView(isArabic: isAr)
+              ? ChannelAnalyzerView(isArabic: isAr, state: widget.state)
               : _buildSettingsBody(context),
         ),
       ],

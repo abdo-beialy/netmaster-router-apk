@@ -199,31 +199,33 @@ class WifiChannelAnalyzer {
       );
     }).toList();
 
-    // Prefer non-overlapping 2.4 GHz channels (1, 6, 11) with lowest interference
-    final best24 = preferred24Channels
-        .map((c) => scores24.firstWhere((s) => s.channel == c))
-        .reduce((a, b) => a.interferenceScore <= b.interferenceScore ? a : b)
-        .channel;
+    // 5 GHz: account for actual channel bandwidth (20/40/80/160 MHz)!
+    // E.g. an 80 MHz AP centered on Ch 42 occupies Ch 36, 40, 44, 48 (half-span = 6 channels).
+    int halfSpan5Ghz(int widthMhz) {
+      if (widthMhz >= 160) return 14;
+      if (widthMhz >= 80) return 6;
+      if (widthMhz >= 40) return 2;
+      return 0;
+    }
 
-    // 5 GHz: channels don't overlap at 20 MHz spacing
     final scores5 = channels5List.map((ch) {
       double interference = 0;
-      int exactCount = 0;
+      int overlappingCount = 0;
       for (final ap in aps5) {
         if (ap.isCurrentNetwork) continue;
-        if (ap.channel == ch) {
-          exactCount++;
+        final span = halfSpan5Ghz(ap.channelWidthMhz);
+        final dist = (ap.channel - ch).abs();
+        if (dist <= span) {
+          overlappingCount++;
           interference += signalWeight(ap.levelDbm);
         }
       }
       return ChannelScore(
         channel: ch,
-        networkCount: exactCount,
+        networkCount: overlappingCount,
         interferenceScore: interference.round().clamp(0, 100),
       );
     }).toList();
-
-    final best5 = scores5.reduce((a, b) => a.interferenceScore <= b.interferenceScore ? a : b).channel;
 
     int? cur24;
     int? cur5;
@@ -233,6 +235,28 @@ class WifiChannelAnalyzer {
         if (ap.is5Ghz) cur5 ??= ap.channel;
       }
     }
+
+    // If current 2.4 GHz channel already has 0 interference, keep it instead of telling user to move!
+    final cur24Score = cur24 != null
+        ? scores24.where((s) => s.channel == cur24).map((s) => s.interferenceScore).firstOrNull
+        : null;
+    final best24 = (cur24 != null && cur24Score == 0)
+        ? cur24
+        : preferred24Channels
+            .map((c) => scores24.firstWhere((s) => s.channel == c))
+            .reduce((a, b) => a.interferenceScore <= b.interferenceScore ? a : b)
+            .channel;
+
+    // If current 5 GHz channel already has 0 interference, keep it!
+    final cur5Score = cur5 != null
+        ? scores5
+            .where((s) => (s.channel - cur5!).abs() <= 2)
+            .map((s) => s.interferenceScore)
+            .fold<int>(0, (a, b) => a > b ? a : b)
+        : null;
+    final best5 = (cur5 != null && cur5Score == 0)
+        ? cur5
+        : scores5.reduce((a, b) => a.interferenceScore <= b.interferenceScore ? a : b).channel;
 
     return ChannelAnalysisReport(
       networks: aps,

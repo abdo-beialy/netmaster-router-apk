@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'screens/add_router_wizard.dart';
 import 'screens/home_devices_screen.dart';
 import 'screens/router_settings_screen.dart';
+import 'screens/settings_screen.dart';
 import 'screens/wifi_screen.dart';
 import 'services/app_state.dart';
 import 'services/update_service.dart';
@@ -12,13 +13,13 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final state = AppState();
   await state.init();
-  runApp(NetMasterApp(state: state));
+  runApp(NetBigApp(state: state));
 }
 
-class NetMasterApp extends StatelessWidget {
+class NetBigApp extends StatelessWidget {
   final AppState state;
 
-  const NetMasterApp({super.key, required this.state});
+  const NetBigApp({super.key, required this.state});
 
   @override
   Widget build(BuildContext context) {
@@ -127,7 +128,8 @@ class _MainShellState extends State<MainShell> {
         onInstallUpdate: _installUpdate,
       ),
       WifiScreen(state: widget.state),
-      RouterSettingsScreen(
+      RouterSettingsScreen(state: widget.state),
+      SettingsScreen(
         state: widget.state,
         availableUpdate: _availableUpdate,
         isCheckingUpdate: _checkingUpdate,
@@ -141,12 +143,11 @@ class _MainShellState extends State<MainShell> {
       isAr ? 'الأجهزة' : 'Devices',
       isAr ? 'الواي فاي' : 'Wi-Fi',
       isAr ? 'الراوتر' : 'Router',
+      isAr ? 'الإعدادات' : 'Settings',
     ];
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(titles[_tabIndex]),
-      ),
+      appBar: AppBar(title: Text(titles[_tabIndex])),
       body: widget.state.isLoading
           ? const Center(child: CircularProgressIndicator())
           : IndexedStack(index: _tabIndex, children: screens),
@@ -164,15 +165,20 @@ class _MainShellState extends State<MainShell> {
             label: isAr ? 'الواي فاي' : 'Wi-Fi',
           ),
           NavigationDestination(
+            icon: const Icon(Icons.router_outlined),
+            selectedIcon: const Icon(Icons.router_rounded),
+            label: isAr ? 'الراوتر' : 'Router',
+          ),
+          NavigationDestination(
             icon: Badge(
               isLabelVisible: _availableUpdate != null,
-              child: const Icon(Icons.router_outlined),
+              child: const Icon(Icons.settings_outlined),
             ),
             selectedIcon: Badge(
               isLabelVisible: _availableUpdate != null,
-              child: const Icon(Icons.router_rounded),
+              child: const Icon(Icons.settings_rounded),
             ),
-            label: isAr ? 'الراوتر' : 'Router',
+            label: isAr ? 'الإعدادات' : 'Settings',
           ),
         ],
       ),

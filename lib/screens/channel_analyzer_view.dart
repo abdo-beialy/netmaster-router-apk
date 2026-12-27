@@ -2,21 +2,22 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../services/app_state.dart';
 import '../services/wifi_channel_analyzer.dart';
 import '../theme/app_theme.dart';
+import 'admin_webview_screen.dart';
 
-/// Real Wi-Fi Analyzer Channel Curve Graph (2.4 GHz & 5 GHz).
-/// Draws each nearby Wi-Fi network as a smooth parabolic curve spanning its
-/// real bandwidth (20/40/80/160 MHz) over signal strength (-20 to -100 dBm),
-/// so channel overlap and interference are immediately visible.
+/// Real Wi-Fi Analyzer Channel Curve Graph (2.4 GHz & 5 GHz) with Switch Channel control.
 class ChannelAnalyzerView extends StatefulWidget {
   final bool isArabic;
+  final AppState? state;
   final ChannelAnalysisReport? initialReport;
   final bool initialIs5Ghz;
 
   const ChannelAnalyzerView({
     super.key,
     required this.isArabic,
+    this.state,
     this.initialReport,
     this.initialIs5Ghz = false,
   });
@@ -28,6 +29,8 @@ class ChannelAnalyzerView extends StatefulWidget {
 class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
   late bool _is5Ghz;
   bool _scanning = false;
+  bool _applyingChannel = false;
+  int? _selectedChannel;
   ChannelAnalysisReport? _report;
 
   @override
@@ -48,7 +51,51 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
     setState(() {
       _scanning = false;
       _report = res;
+      _selectedChannel = _is5Ghz ? res.bestChannel5 : res.bestChannel24;
     });
+  }
+
+  Future<void> _applySelectedChannel(int targetChannel) async {
+    final st = widget.state;
+    if (st == null) return;
+    setState(() => _applyingChannel = true);
+    final ok = await st.changeWifiChannel(targetChannel, is5Ghz: _is5Ghz);
+    if (!mounted) return;
+    setState(() => _applyingChannel = false);
+
+    final isAr = widget.isArabic;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isAr ? 'تم إرسال أمر نقل الراوتر إلى القناة $targetChannel' : 'Sent command to switch to Channel $targetChannel',
+          ),
+        ),
+      );
+    } else {
+      final profile = st.activeProfile;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isAr
+                ? 'راوترك لا يسمح بتغيير القناة تلقائياً — يمكنك تغييرها من صفحة الراوتر الرسمية'
+                : 'Router rejected automatic channel change — you can change it in the Official Admin Panel',
+          ),
+          action: profile != null
+              ? SnackBarAction(
+                  label: isAr ? 'فتح الصفحة' : 'Open',
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => AdminWebViewScreen(profile: profile, isArabic: isAr),
+                      ),
+                    );
+                  },
+                )
+              : null,
+        ),
+      );
+    }
   }
 
   @override
@@ -116,15 +163,20 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
 
     final bestChannel = _is5Ghz ? report.bestChannel5 : report.bestChannel24;
     final currentChannel = _is5Ghz ? report.currentChannel5 : report.currentChannel24;
+    final alreadyClean = currentChannel != null && currentChannel == bestChannel;
     final visibleNetworks = report.networks.where((n) => n.is5Ghz == _is5Ghz).toList();
+    final selectableChannels = _is5Ghz ? const [36, 40, 44, 48, 149, 153, 157, 161] : const [1, 6, 11];
+    final activeChoice = _selectedChannel != null && selectableChannels.contains(_selectedChannel)
+        ? _selectedChannel!
+        : (selectableChannels.contains(bestChannel) ? bestChannel : selectableChannels.first);
 
     return ListView(
       padding: EdgeInsets.zero,
       children: [
-        // Band selector (2.4 GHz / 5 GHz) + Best Channel recommendation
+        // Band selector (2.4 GHz / 5 GHz) + Clean status header
         Container(
           color: AppColors.surface,
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -134,7 +186,10 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
                     child: _BandChip(
                       label: '2.4 GHz',
                       selected: !_is5Ghz,
-                      onTap: () => setState(() => _is5Ghz = false),
+                      onTap: () => setState(() {
+                        _is5Ghz = false;
+                        _selectedChannel = report.bestChannel24;
+                      }),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -142,14 +197,19 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
                     child: _BandChip(
                       label: '5 GHz',
                       selected: _is5Ghz,
-                      onTap: () => setState(() => _is5Ghz = true),
+                      onTap: () => setState(() {
+                        _is5Ghz = true;
+                        _selectedChannel = report.bestChannel5;
+                      }),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 20),
               Text(
-                isAr ? 'أفضل قناة مقترحة للنقل عليها' : 'Recommended Best Channel',
+                alreadyClean
+                    ? (isAr ? 'قناتك الحالية ممتازة' : 'Your current channel is clean')
+                    : (isAr ? 'أفضل قناة مقترحة للنقل عليها' : 'Recommended Best Channel'),
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 4),
@@ -160,12 +220,12 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
                   Text(
                     isAr ? 'القناة $bestChannel' : 'Channel $bestChannel',
                     style: const TextStyle(
-                      fontSize: 32,
+                      fontSize: 30,
                       fontWeight: FontWeight.w800,
                       color: AppColors.success,
                     ),
                   ),
-                  if (currentChannel != null) ...[
+                  if (currentChannel != null && !alreadyClean) ...[
                     const SizedBox(width: 12),
                     Text(
                       isAr ? '(قناتك الحالية: $currentChannel)' : '(Current: $currentChannel)',
@@ -176,9 +236,13 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
               ),
               const SizedBox(height: 6),
               Text(
-                isAr
-                    ? 'كل قوس في الرسم يمثل شبكة واي فاي حولك بعرض النطاق بتاعها — إذا تداخلت الأقواس فوق قناتك فده معناه تداخل (Interference).'
-                    : 'Each curve shows a nearby Wi-Fi network and its bandwidth — overlapping curves mean interference.',
+                alreadyClean
+                    ? (isAr
+                        ? 'لا يوجد تداخل من شبكات الجيران على قناتك الحالية — لا تحتاج لتغييرها.'
+                        : 'No neighboring networks overlap your current channel — no need to switch.')
+                    : (isAr
+                        ? 'كل قوس يمثل شبكة واي فاي حولك بعرض النطاق بتاعها — اختر قناة فاضية لتقليل التداخل.'
+                        : 'Each curve shows a nearby Wi-Fi network and its bandwidth — pick an open channel to reduce interference.'),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -187,7 +251,7 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
 
         const Divider(height: 1, color: AppColors.border),
 
-        // Parabolic Wi-Fi Channel Curve Graph (like WiFi Analyzer)
+        // Parabolic Wi-Fi Channel Curve Graph
         Container(
           color: AppColors.surface,
           padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
@@ -205,7 +269,7 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
               Directionality(
                 textDirection: TextDirection.ltr,
                 child: SizedBox(
-                  height: 270,
+                  height: 260,
                   width: double.infinity,
                   child: CustomPaint(
                     painter: _ChannelCurvePainter(
@@ -219,6 +283,50 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
             ],
           ),
         ),
+
+        const Divider(height: 1, color: AppColors.border),
+
+        // Interactive Switch Channel Control
+        if (widget.state != null)
+          Container(
+            color: AppColors.surface,
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isAr ? 'تغيير قناة الراوتر يدوياً' : 'Switch Router Channel',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: selectableChannels.map((ch) {
+                    final selected = ch == activeChoice;
+                    return ChoiceChip(
+                      label: Text(isAr ? 'قناة $ch' : 'Ch $ch'),
+                      selected: selected,
+                      onSelected: (_) => setState(() => _selectedChannel = ch),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: FilledButton(
+                    onPressed: _applyingChannel ? null : () => _applySelectedChannel(activeChoice),
+                    child: Text(
+                      _applyingChannel
+                          ? (isAr ? 'جاري التغيير...' : 'Applying...')
+                          : (isAr ? 'نقل الراوتر إلى القناة $activeChoice' : 'Switch to Channel $activeChoice'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
 
         const Divider(height: 1, color: AppColors.border),
 
