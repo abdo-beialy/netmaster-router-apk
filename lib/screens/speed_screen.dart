@@ -35,7 +35,7 @@ class SpeedScreen extends StatelessWidget {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             children: [
-              Panel(
+              HeroPanel(
                 child: Column(children: [
                   Row(children: [
                     _Result(label: t('التحميل', 'Download'), icon: Icons.south_rounded, value: down, on: p.phase == SpeedPhase.download),
@@ -58,9 +58,10 @@ class SpeedScreen extends StatelessWidget {
                   SizedBox(
                     width: double.infinity,
                     child: p.running
-                        ? OutlinedButton(onPressed: state.stopSpeedTest, child: Text(t('إيقاف', 'Stop')))
+                        ? OutlinedButton(
+                            style: OutlinedButton.styleFrom(side: BorderSide(color: Palette.dark.ink3)),
+                            onPressed: state.stopSpeedTest, child: Text(t('إيقاف', 'Stop')))
                         : FilledButton(
-                            style: FilledButton.styleFrom(backgroundColor: context.c.accent, foregroundColor: context.c.onAccent),
                             onPressed: state.startSpeedTest,
                             child: Text(last == null ? t('ابدأ القياس', 'Start test') : t('قيس تاني', 'Test again')),
                           ),
@@ -103,9 +104,9 @@ class _Result extends StatelessWidget {
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: c.bg,
+          color: Colors.black.withValues(alpha: 0.22),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: on ? c.accent : c.bg, width: 1.5),
+          border: Border.all(color: on ? c.accent : c.accent.withValues(alpha: 0), width: 1.5),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [

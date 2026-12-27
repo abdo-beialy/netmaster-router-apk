@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -99,6 +100,7 @@ class AppState extends ChangeNotifier {
   LineStats _lineStats = const LineStats(lineType: 'LAN');
   WifiConfig _wifiConfig = const WifiConfig(loadedFromRouter: false);
   bool _isLoadingWifi = false;
+  bool? _hasInternet;
   List<RouterSms> _smsList = [];
 
   Map<String, String> _customNames = {};
@@ -147,6 +149,8 @@ class AppState extends ChangeNotifier {
   String nameOf(ConnectedDevice d) => DeviceNaming.nameOf(d, arabic: _isArabic);
   bool isMyPhone(ConnectedDevice d) => _myIp != null && d.ip == _myIp;
 
+  /// Null until checked.
+  bool? get hasInternet => _hasInternet;
   LineStats get lineStats => _lineStats;
   WifiConfig get wifiConfig => _wifiConfig;
   List<RouterSms> get smsList => List.unmodifiable(_smsList);
@@ -214,6 +218,7 @@ class AppState extends ChangeNotifier {
     _lineStats = LineStats(lineType: activeProfile?.type.lineType ?? 'LAN');
     _wifiConfig = const WifiConfig(loadedFromRouter: false);
     _smsList = [];
+    _hasInternet = null;
   }
 
   /// Shows what was known last time right away; everything is marked offline
@@ -386,11 +391,26 @@ class AppState extends ChangeNotifier {
       _refreshDevices(driver, gen),
       _guard(gen, driver.fetchLineStats, (v) => _lineStats = v),
       refreshWifiConfig(),
+      _guard(gen, _checkInternet, (v) => _hasInternet = v),
       if (capabilities.supportsSms) _guard(gen, driver.fetchSms, (v) => _smsList = v),
     ]);
     if (gen != _generation) return;
     _isRefreshing = false;
     notifyListeners();
+  }
+
+  /// Any one of these answering means the line works.
+  Future<bool> _checkInternet() async {
+    if (_driver is DemoRouterDriver) return true;
+    final tries = await Future.wait(['1.1.1.1', '8.8.8.8'].map((ip) async {
+      try {
+        (await Socket.connect(ip, 443, timeout: const Duration(seconds: 3))).destroy();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }));
+    return tries.contains(true);
   }
 
   Future<void> _guard<T>(int gen, Future<T> Function() load, void Function(T) apply) async {

@@ -106,18 +106,12 @@ class HomeScreen extends StatelessWidget {
             ),
             gap,
           ],
-          Panel(
+          HeroPanel(
             onTap: () => onOpenTab(1),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Text('${online.length}', style: context.text.displaySmall?.copyWith(fontSize: 48, height: 1)),
-                const SizedBox(width: 10),
-                Expanded(child: Text(t(online.length >= 3 && online.length <= 10 ? 'أجهزة شغالة دلوقتي' : 'جهاز شغال دلوقتي',
-                        online.length == 1 ? 'device online now' : 'devices online now'), style: context.text.bodyLarge)),
-                Icon(Icons.chevron_right_rounded, color: c.ink3),
-              ]),
+              _NetworkMap(state: state, online: online.length),
               if (online.isNotEmpty) ...[
-                const SizedBox(height: 16),
+                const SizedBox(height: 18),
                 Wrap(spacing: 8, runSpacing: 8, children: [
                   for (final d in online.take(6)) DeviceGlyph(d, size: 42),
                   if (online.length > 6)
@@ -146,7 +140,12 @@ class HomeScreen extends StatelessWidget {
                     ])),
                 ]),
               ),
-              Icon(Icons.speed_rounded, color: c.accent, size: 30),
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(color: c.pop, borderRadius: BorderRadius.circular(16)),
+                child: Icon(Icons.speed_rounded, color: c.onPop, size: 26),
+              ),
             ]),
           ),
           gap,
@@ -154,5 +153,69 @@ class HomeScreen extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// Internet, router, devices: shows at a glance which part is broken.
+class _NetworkMap extends StatelessWidget {
+  final AppState state;
+  final int online;
+  const _NetworkMap({required this.state, required this.online});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = state.t;
+    final c = context.c;
+    final internet = state.hasInternet;
+    final router = switch (state.link) {
+      RouterLink.connecting => null,
+      RouterLink.offline => false,
+      _ => true,
+    };
+    Color tone(bool? ok) => ok == null ? c.ink3 : (ok ? c.pop : c.danger);
+
+    Widget node(Widget child, String label, bool? ok) => Column(children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 300),
+            width: 66,
+            height: 66,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.22),
+              shape: BoxShape.circle,
+              border: Border.all(color: tone(ok), width: 2.5),
+            ),
+            child: child,
+          ),
+          const SizedBox(height: 8),
+          Text(label, style: context.text.bodySmall?.copyWith(color: c.ink, fontWeight: FontWeight.w600)),
+        ]);
+    Widget link(bool? ok) => Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 32),
+            child: AnimatedContainer(duration: const Duration(milliseconds: 300), height: 2.5, color: tone(ok)),
+          ),
+        );
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        node(Icon(internet == false ? Icons.public_off_rounded : Icons.public_rounded, color: c.ink, size: 30),
+            t('الإنترنت', 'Internet'), internet),
+        link(internet),
+        node(Icon(Icons.router_rounded, color: c.ink, size: 30), t('الراوتر', 'Router'), router),
+        link(router),
+        node(Text('$online', style: context.text.headlineSmall?.copyWith(fontSize: 28, height: 1, color: c.pop)),
+            t('الأجهزة', 'Devices'), router),
+      ]),
+      if (internet == false)
+        Padding(
+          padding: const EdgeInsets.only(top: 14),
+          child: Text(
+              router == true
+                  ? t('الراوتر شغال، بس النت مقطوع من الخط.', 'The router works, but the line has no internet.')
+                  : t('مفيش إنترنت دلوقتي.', 'There is no internet right now.'),
+              style: context.text.bodyMedium?.copyWith(color: c.danger, fontWeight: FontWeight.w600)),
+        ),
+    ]);
   }
 }

@@ -20,6 +20,32 @@ class Panel extends StatelessWidget {
       );
 }
 
+/// The one strong colored surface on a page. Its content uses the dark theme.
+class HeroPanel extends StatelessWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  const HeroPanel({super.key, required this.child, this.onTap});
+
+  static final _theme = AppTheme.dark();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = context.c.hero;
+    return Theme(
+      data: _theme,
+      child: Material(
+        color: color,
+        borderRadius: BorderRadius.circular(24),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(padding: const EdgeInsets.all(20), child: SizedBox(width: double.infinity, child: child)),
+        ),
+      ),
+    );
+  }
+}
+
 class GroupTitle extends StatelessWidget {
   final String text;
   const GroupTitle(this.text, {super.key});
@@ -121,6 +147,17 @@ IconData deviceIcon(DeviceCategory kind) => switch (kind) {
       DeviceCategory.unknown => Icons.device_unknown_rounded,
     };
 
+/// Each kind has its own color, so a TV or a phone is spotted at a glance.
+Color kindColor(DeviceCategory kind) => switch (kind) {
+      DeviceCategory.phone => const Color(0xFF2B6CE8),
+      DeviceCategory.tablet => const Color(0xFFD13F7B),
+      DeviceCategory.laptop => const Color(0xFFD2600A),
+      DeviceCategory.tv => const Color(0xFFD63636),
+      DeviceCategory.console => const Color(0xFFA87400),
+      DeviceCategory.iot => const Color(0xFF2A9D48),
+      DeviceCategory.unknown => const Color(0xFF66756B),
+    };
+
 class DeviceGlyph extends StatelessWidget {
   final ConnectedDevice device;
   final double size;
@@ -129,12 +166,13 @@ class DeviceGlyph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.c;
-    final color = device.isBlocked ? c.danger : (device.isOnline ? c.ink : c.ink3);
+    final live = device.isOnline && !device.isBlocked;
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(color: c.bg, borderRadius: BorderRadius.circular(size * 0.3)),
-      child: Icon(device.isBlocked ? Icons.block_rounded : deviceIcon(device.category), color: color, size: size * 0.5),
+      decoration: BoxDecoration(color: live ? kindColor(device.category) : c.line, borderRadius: BorderRadius.circular(size * 0.3)),
+      child: Icon(device.isBlocked ? Icons.block_rounded : deviceIcon(device.category), 
+          color: live ? Colors.white : (device.isBlocked ? c.danger : c.ink3), size: size * 0.52),
     );
   }
 }

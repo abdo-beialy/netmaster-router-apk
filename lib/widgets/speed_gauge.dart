@@ -64,7 +64,8 @@ class _GaugePainter extends CustomPainter {
     final track = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 22
-      ..color = c.line;
+      ..strokeCap = StrokeCap.round
+      ..color = Colors.black.withValues(alpha: 0.28);
     canvas.drawArc(rect, _start, _sweep, false, track);
     if (t > 0) canvas.drawArc(rect, _start, _sweep * t, false, track..color = active ? c.accent : c.ink3);
 
@@ -93,7 +94,7 @@ class _GaugePainter extends CustomPainter {
       ..close();
     canvas.drawPath(needle, Paint()..color = active ? c.ink : c.ink3);
     canvas.drawCircle(center, 9, Paint()..color = active ? c.ink : c.ink3);
-    canvas.drawCircle(center, 4, Paint()..color = c.card);
+    canvas.drawCircle(center, 4, Paint()..color = c.hero);
   }
 
   @override

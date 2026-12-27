@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
-/// NetBig colors: neutral graphite surfaces and one signal-orange accent.
-/// Green/amber/red are reserved for status and never used as decoration.
+/// NetBig colors: deep green and bright lime, plus one color per device kind
+/// (see [kindColor] in widgets/ui.dart). Amber and red mean warning and danger.
 class Palette extends ThemeExtension<Palette> {
-  final Color bg, card, line, ink, ink2, ink3, accent, onAccent, ok, warn, danger;
+  final Color bg, card, line, ink, ink2, ink3, accent, onAccent, pop, onPop, hero, ok, warn, danger;
 
   const Palette._({
     required this.bg,
@@ -14,37 +14,46 @@ class Palette extends ThemeExtension<Palette> {
     required this.ink3,
     required this.accent,
     required this.onAccent,
+    required this.pop,
+    required this.onPop,
+    required this.hero,
     required this.ok,
     required this.warn,
     required this.danger,
   });
 
   static const light = Palette._(
-    bg: Color(0xFFF3F3F1),
+    bg: Color(0xFFF1F6EE),
     card: Color(0xFFFFFFFF),
-    line: Color(0xFFE3E3DF),
-    ink: Color(0xFF151515),
-    ink2: Color(0xFF53534F),
-    ink3: Color(0xFF6E6E69),
-    accent: Color(0xFFD63F06),
+    line: Color(0xFFDCE6D8),
+    ink: Color(0xFF0F2417),
+    ink2: Color(0xFF43574A),
+    ink3: Color(0xFF5F7266),
+    accent: Color(0xFF1C7A34),
     onAccent: Color(0xFFFFFFFF),
-    ok: Color(0xFF1A7A43),
+    pop: Color(0xFFB6F03C),
+    onPop: Color(0xFF10240F),
+    hero: Color(0xFF10351D),
+    ok: Color(0xFF1C7A34),
     warn: Color(0xFF8A5D00),
-    danger: Color(0xFFC01530),
+    danger: Color(0xFFCC1F36),
   );
 
   static const dark = Palette._(
-    bg: Color(0xFF0D0D0E),
-    card: Color(0xFF19191B),
-    line: Color(0xFF2C2C2F),
-    ink: Color(0xFFF4F4F2),
-    ink2: Color(0xFFBDBDB8),
-    ink3: Color(0xFF94948F),
-    accent: Color(0xFFFF6B35),
-    onAccent: Color(0xFF1A0A03),
-    ok: Color(0xFF4FC67F),
-    warn: Color(0xFFE6B34F),
-    danger: Color(0xFFFF7080),
+    bg: Color(0xFF0A110C),
+    card: Color(0xFF141D17),
+    line: Color(0xFF2A382E),
+    ink: Color(0xFFF1F7EE),
+    ink2: Color(0xFFB9C7BC),
+    ink3: Color(0xFF8FA094),
+    accent: Color(0xFFB6F03C),
+    onAccent: Color(0xFF10240F),
+    pop: Color(0xFFB6F03C),
+    onPop: Color(0xFF10240F),
+    hero: Color(0xFF173D24),
+    ok: Color(0xFF5FD37A),
+    warn: Color(0xFFF0C04A),
+    danger: Color(0xFFFF7383),
   );
 
   @override
@@ -63,6 +72,9 @@ class Palette extends ThemeExtension<Palette> {
       ink3: l(ink3, other.ink3),
       accent: l(accent, other.accent),
       onAccent: l(onAccent, other.onAccent),
+      pop: l(pop, other.pop),
+      onPop: l(onPop, other.onPop),
+      hero: l(hero, other.hero),
       ok: l(ok, other.ok),
       warn: l(warn, other.warn),
       danger: l(danger, other.danger),
@@ -130,22 +142,22 @@ class AppTheme {
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: c.card,
-        indicatorColor: c.ink,
+        indicatorColor: c.pop,
         elevation: 0,
         height: 68,
         labelTextStyle: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected)
             ? style(12, FontWeight.w700, c.ink)
             : style(12, FontWeight.w500, c.ink3)),
         iconTheme: WidgetStateProperty.resolveWith(
-            (s) => IconThemeData(size: 22, color: s.contains(WidgetState.selected) ? c.bg : c.ink3)),
+            (s) => IconThemeData(size: 22, color: s.contains(WidgetState.selected) ? c.onPop : c.ink3)),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: c.ink,
-          foregroundColor: c.bg,
+          backgroundColor: c.pop,
+          foregroundColor: c.onPop,
           disabledBackgroundColor: c.line,
           disabledForegroundColor: c.ink3,
-          textStyle: style(15.5, FontWeight.w600, c.bg),
+          textStyle: style(15.5, FontWeight.w700, c.onPop),
           minimumSize: const Size(64, 52),
           padding: const EdgeInsets.symmetric(horizontal: 20),
           shape: button,
@@ -165,9 +177,9 @@ class AppTheme {
         style: TextButton.styleFrom(foregroundColor: c.accent, textStyle: style(14.5, FontWeight.w600, c.accent)),
       ),
       switchTheme: SwitchThemeData(
-        thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? c.card : c.ink3),
-        trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? c.ok : c.bg),
-        trackOutlineColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? c.ok : c.line),
+        thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Colors.white : c.ink3),
+        trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? const Color(0xFF2A9D48) : c.bg),
+        trackOutlineColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? const Color(0xFF2A9D48) : c.line),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: c.accent,

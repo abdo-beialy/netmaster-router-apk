@@ -141,8 +141,10 @@ class SpeedTest {
     try {
       final times = <double>[];
       for (var i = 0; i < 11; i++) {
+        // Start once the connection is open, in case it had to be reopened.
+        final req = await client.getUrl(base.resolve('/cdn-cgi/trace')).timeout(const Duration(seconds: 6));
         final sw = Stopwatch()..start();
-        final res = await (await client.getUrl(base.resolve('/cdn-cgi/trace'))).close().timeout(const Duration(seconds: 6));
+        final res = await req.close().timeout(const Duration(seconds: 6));
         final ms = sw.elapsedMicroseconds / 1000;
         await res.drain<void>();
         if (i > 0 && res.statusCode == 200) times.add(ms);

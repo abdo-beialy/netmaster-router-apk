@@ -74,9 +74,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
               children: [
                 Row(children: [
-                  Container(
-                      decoration: BoxDecoration(color: c.card, borderRadius: BorderRadius.circular(20)),
-                      child: Padding(padding: const EdgeInsets.all(6), child: DeviceGlyph(d, size: 56))),
+                  DeviceGlyph(d, size: 60),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
