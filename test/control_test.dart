@@ -9,6 +9,7 @@ import 'package:netmaster_router/screens/wifi_screen.dart' show wifiQrPayload;
 import 'package:netmaster_router/services/app_state.dart';
 import 'package:netmaster_router/services/oui_lookup.dart';
 import 'package:netmaster_router/services/router_driver.dart';
+import 'package:netmaster_router/services/router_identifier.dart';
 import 'package:netmaster_router/services/speed_test.dart';
 import 'package:netmaster_router/services/update_service.dart';
 import 'package:netmaster_router/services/wifi_channel_analyzer.dart';
@@ -274,4 +275,40 @@ void main() {
         'new stWlan("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5","Home-5G","1","36");');
     expect(HuaweiFtthDriver.guestRow(rows)?['ssid'], 'Visitors');
   });
+
+  test('router type is recognised from its page', () {
+    for (final (page, type) in [
+      ("<title>EG8145V5</title><script>var x='/asp/GetRandCount.asp'</script>", RouterType.huaweiEg8145v5Ftth),
+      ('Basic realm="DZS ZNID-GPON-2726A1"', RouterType.dzsZnidFtth),
+      ('<title>ZXHN H188A V6.0</title>', RouterType.zteVdsl),
+      ('<title>HG630 V2</title>', RouterType.huaweiVdsl),
+      ('<title>ZTE MC801A</title>', RouterType.zte5gCpe),
+      ('<title>TP-Link Wireless Router</title>', RouterType.tpLink),
+      ('<title>Login</title><input type="password">', null),
+    ]) {
+      expect(RouterIdentifier.fromPage(page), type, reason: page);
+    }
+  });
+
+  test('router is recognised behind a page that only forwards', () async {
+    final server = await HttpServer.bind('127.0.0.1', 0);
+    server.listen((q) {
+      q.response.headers.contentType = ContentType.html;
+      switch (q.uri.path) {
+        case '/':
+          q.response.write('<script>window.location="/login.html";</script>');
+        case '/login.html':
+          q.response.write('<title>DZS ZNID</title>');
+        default:
+          q.response.statusCode = 404;
+      }
+      q.response.close();
+    });
+    await HttpOverrides.runWithHttpOverrides(() async {
+      expect(await RouterIdentifier.identify('127.0.0.1:${server.port}'), RouterType.dzsZnidFtth);
+    }, _RealHttp());
+    await server.close(force: true);
+  });
 }
+
+class _RealHttp extends HttpOverrides {}

@@ -4,6 +4,7 @@ import '../models/router_models.dart';
 import '../services/app_state.dart';
 import '../services/gateway_detector.dart';
 import '../services/router_driver.dart';
+import '../services/router_identifier.dart';
 import '../services/router_qr_parser.dart';
 import '../theme/app_theme.dart';
 import '../widgets/router_illustrations.dart';
@@ -132,6 +133,9 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
 
   bool _isConnecting = false;
   String? _detectedGateway;
+  bool _identifying = true;
+  RouterType? _identified;
+  bool _pickedByHand = false;
   String? _friendlyError;
   String? _friendlyActionHint;
   String? _technicalDiagnostic;
@@ -146,10 +150,22 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
 
   Future<void> _detectGateway() async {
     final gw = await GatewayDetector.detectGatewayIp();
-    if (!mounted || gw == null) return;
+    if (!mounted) return;
+    if (gw == null) return setState(() => _identifying = false);
     setState(() {
       _detectedGateway = gw;
       _gatewayCtrl.text = gw;
+    });
+    final type = await RouterIdentifier.identify(gw);
+    if (!mounted) return;
+    setState(() {
+      _identifying = false;
+      _identified = type;
+      // Never override a choice the person already made.
+      if (type != null && !_pickedByHand && _step == 0) {
+        _selected = _routerOptions.firstWhere((o) => o.type == type);
+        _applySelectedDefaults(_selected);
+      }
     });
   }
 
@@ -174,6 +190,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
     if (parsed == null || !mounted) return;
 
     setState(() {
+      _pickedByHand = true;
       if (parsed.detectedType != null) {
         final found = _routerOptions.where((o) => o.type == parsed.detectedType).toList();
         if (found.isNotEmpty) {
@@ -183,7 +200,7 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
       if (parsed.gatewayIp != null && parsed.gatewayIp!.isNotEmpty) {
         _gatewayCtrl.text = parsed.gatewayIp!;
       } else {
-        _gatewayCtrl.text = _selected.type.defaultGateway;
+        _gatewayCtrl.text = _detectedGateway ?? _selected.type.defaultGateway;
       }
       if (parsed.username != null && parsed.username!.isNotEmpty) {
         _userCtrl.text = parsed.username!;
@@ -343,6 +360,10 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
 
   // STEP 1: Pick router visually by picture + Scan QR option
   Widget _buildStep1PickRouter(bool isAr) {
+    final options = [
+      ..._routerOptions.where((o) => o.type == _identified),
+      ..._routerOptions.where((o) => o.type != _identified),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -356,9 +377,11 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24),
           child: Text(
-            isAr
-                ? 'اضغط على صورة الراوتر المطابق لجهازك، أو امسح رمز QR خلف الراوتر.'
-                : 'Tap the router that matches yours, or scan the QR sticker on the back.',
+            _identifying
+                ? (isAr ? 'بنتعرف على الراوتر من الشبكة… وتقدر تختاره بنفسك.' : 'Recognising your router… you can also pick it yourself.')
+                : _identified != null
+                    ? (isAr ? 'لقينا راوترك واخترناه. لو مش هو، غيّره من القايمة.' : 'We found your router and selected it. If it is wrong, pick another.')
+                    : (isAr ? 'معرفناش نوعه لوحدنا. اختار اللي شبه راوترك، أو امسح الـQR اللي وراه.' : 'We could not recognise it. Pick the one like yours, or scan the QR on its back.'),
             style: Theme.of(context).textTheme.bodyMedium,
           ),
         ),
@@ -375,14 +398,15 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
         Expanded(
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-            itemCount: _routerOptions.length,
-            separatorBuilder: (_, __) => Divider(height: 1, color: context.c.line),
+            itemCount: options.length,
+            separatorBuilder: (_, _) => Divider(height: 1, color: context.c.line),
             itemBuilder: (context, index) {
-              final opt = _routerOptions[index];
+              final opt = options[index];
               final isSelected = opt.type == _selected.type;
               return InkWell(
                 onTap: () {
                   setState(() {
+                    _pickedByHand = true;
                     _selected = opt;
                     _applySelectedDefaults(opt);
                   });
@@ -417,8 +441,12 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              isAr ? opt.subtitleAr : opt.subtitleEn,
-                              style: Theme.of(context).textTheme.bodySmall,
+                              opt.type == _identified
+                                  ? (isAr ? 'ده اللي لقيناه على شبكتك' : 'Found on your network')
+                                  : (isAr ? opt.subtitleAr : opt.subtitleEn),
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  color: opt.type == _identified ? context.c.ok : null,
+                                  fontWeight: opt.type == _identified ? FontWeight.w600 : null),
                             ),
                           ],
                         ),
