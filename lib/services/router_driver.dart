@@ -215,13 +215,30 @@ class LocalLanScanner {
     return raw;
   }
 
+  /// Many devices ignore ping but still refuse a connection, which is an
+  /// answer too, so both are asked at the same time.
   static Future<bool> _pingHost(String ip) async {
-    try {
-      final res = await Process.run('ping', ['-c', '1', '-W', '1', ip]).timeout(const Duration(milliseconds: 1200));
-      return res.exitCode == 0;
-    } catch (_) {
-      return false;
+    Future<bool> ping() async {
+      try {
+        final res = await Process.run('ping', ['-c', '1', '-W', '1', ip]).timeout(const Duration(milliseconds: 1500));
+        return res.exitCode == 0;
+      } catch (_) {
+        return false;
+      }
     }
+
+    Future<bool> knock() async {
+      try {
+        (await Socket.connect(ip, 80, timeout: const Duration(milliseconds: 1200))).destroy();
+        return true;
+      } on SocketException catch (e) {
+        return e.osError?.errorCode == 111;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    return (await Future.wait([ping(), knock()])).contains(true);
   }
 }
 
@@ -636,6 +653,21 @@ class DzsZnidFtthDriver extends RouterDriver {
     return _authHeaders;
   }
 
+  /// Commands need the key printed in the page they are sent from.
+  static String? sessionKeyOf(String body) =>
+      RegExp(r'sessionKey\s*=\s*["\x27]?(\w+)', caseSensitive: false).firstMatch(body)?.group(1);
+
+  String _withKey(String path, String page) {
+    final key = sessionKeyOf(page);
+    return key == null ? path : '$path&sessionKey=$key';
+  }
+
+  /// The filter page as it is now; its session key changes on every load.
+  Future<String> _filterPage() async {
+    const path = '/wlmacflt.cmd?action=view';
+    return (await _http.get(_uri(path), headers: _headersFor('GET', path))).body;
+  }
+
   DzsZnidFtthDriver(super.profile);
 
   Uri _uri(String path) {
@@ -730,22 +762,29 @@ class DzsZnidFtthDriver extends RouterDriver {
       ('/login.cgi', 'application/x-www-form-urlencoded',
           'username=${Uri.encodeComponent(user)}&password=${Uri.encodeComponent(pass)}'),
     ];
-    for (final (path, type, body) in attempts) {
+    // All at once: one after the other took up to 18 seconds at every launch.
+    final answers = await Future.wait(attempts.map((a) async {
+      final (path, type, body) = a;
       try {
-        final res = await _http.post(_uri(path),
+        return await _http.post(_uri(path),
             headers: {'Content-Type': type, 'Referer': '$_scheme://${profile.gatewayIp}/'},
             body: body, timeout: const Duration(seconds: 3));
-        final lower = res.body.toLowerCase();
-        final rejected = lower.contains('incorrect') || lower.contains('invalid') ||
-            lower.contains('login fail') || lower.contains('wrong password') ||
-            lower.contains('"success":false') || lower.contains('"result":false');
-        if (res.isOk && !rejected && _http.cookieHeader.isNotEmpty) return true;
-        if (res.isOk && !rejected && (lower.contains('success') || lower.contains('token') || lower.contains('session'))) {
-          final tokenM = RegExp(r'"(?:token|sessionId|session)"\s*:\s*"([^"]+)"').firstMatch(res.body);
-          if (tokenM != null) _authHeaders = {'Authorization': 'Bearer ${tokenM.group(1)}'};
-          return true;
-        }
-      } catch (_) {}
+      } catch (_) {
+        return null;
+      }
+    }));
+    for (final res in answers.nonNulls) {
+      final lower = res.body.toLowerCase();
+      final rejected = lower.contains('incorrect') || lower.contains('invalid') ||
+          lower.contains('login fail') || lower.contains('wrong password') ||
+          lower.contains('"success":false') || lower.contains('"result":false');
+      if (!res.isOk || rejected) continue;
+      if (_http.cookieHeader.isNotEmpty) return true;
+      if (lower.contains('success') || lower.contains('token') || lower.contains('session')) {
+        final tokenM = RegExp(r'"(?:token|sessionId|session)"\s*:\s*"([^"]+)"').firstMatch(res.body);
+        if (tokenM != null) _authHeaders = {'Authorization': 'Bearer ${tokenM.group(1)}'};
+        return true;
+      }
     }
     // Basic auth header may simply be accepted on data endpoints.
     try {
@@ -850,6 +889,8 @@ class DzsZnidFtthDriver extends RouterDriver {
     }
   }
 
+  /// Page lists this firmware has none of, so they are searched only once.
+  final Set<List<String>> _absent = Set.identity();
   String? _dhcpEndpoint;
   String? _wifiEndpoint;
 
@@ -873,6 +914,7 @@ class DzsZnidFtthDriver extends RouterDriver {
       return null;
     }
 
+    if (_absent.contains(endpoints)) return null;
     if (known != null) {
       final hit = await ask(known);
       if (hit != null) return hit;
@@ -882,6 +924,7 @@ class DzsZnidFtthDriver extends RouterDriver {
       final hit = hits.nonNulls.firstOrNull;
       if (hit != null) return hit;
     }
+    if (known == null) _absent.add(endpoints);
     return null;
   }
 
@@ -1000,12 +1043,13 @@ class DzsZnidFtthDriver extends RouterDriver {
       // In "allow" mode the list is a whitelist: touching it could cut off everyone.
       if (f?.mode == 'allow') return CommandResult.failed;
       final m = Uri.encodeComponent(normalizeMac(mac));
-      final path = block ? '/wlmacflt.cmd?action=add&wlFltMacAddr=$m' : '/wlmacflt.cmd?action=remove&rmLst=$m';
+      final path = _withKey(
+          block ? '/wlmacflt.cmd?action=add&wlFltMacAddr=$m' : '/wlmacflt.cmd?action=remove&rmLst=$m', await _filterPage());
       final res = await _http.get(_uri(path), headers: _headersFor('GET', path));
       if (res.statusCode == 404) return CommandResult.unsupported;
       if (!res.isOk || _looksLikeLoginPage(res.body)) return CommandResult.failed;
       if (block && f?.mode == 'disabled') {
-        const save = '/wlmacflt.cmd?action=save&wlFltMacMode=deny';
+        final save = _withKey('/wlmacflt.cmd?action=save&wlFltMacMode=deny', await _filterPage());
         await _http.get(_uri(save), headers: _headersFor('GET', save));
       }
       return await verifyBlock(mac, block);

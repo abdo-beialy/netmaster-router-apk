@@ -276,8 +276,9 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
 /// Neighbors get neutral, distinguishable tones; the accent is only yours.
 Color _curveColor(int index, bool isCurrent, Palette c) {
   if (isCurrent) return c.accent;
-  const tones = [Color(0xFF3E7CB1), Color(0xFF4F8A4C), Color(0xFFB08900), Color(0xFF8C5A3C), Color(0xFF7A7F87), Color(0xFFB0476B)];
-  return tones[index % tones.length];
+  // The strongest neighbors matter most; the rest share one quiet gray.
+  const tones = [Color(0xFFD2600A), Color(0xFF2A9D48), Color(0xFFD13F7B), Color(0xFFA87400), Color(0xFFD63636)];
+  return index < tones.length ? tones[index] : c.ink3;
 }
 
 /// CustomPainter that draws real overlapping parabolic Wi-Fi channel curves
@@ -296,7 +297,7 @@ class _ChannelCurvePainter extends CustomPainter {
   });
 
   static const double _minDbm = -100.0;
-  static const double _maxDbm = -20.0;
+  static const double _maxDbm = -30.0;
 
   // Displayed channel ticks on X-axis
   List<int> get _xChannels => is5Ghz
@@ -305,8 +306,8 @@ class _ChannelCurvePainter extends CustomPainter {
 
   double _channelToX(double ch, double left, double chartWidth) {
     if (!is5Ghz) {
-      // Linear mapping from channel 0 to 14
-      return left + ((ch - 0.0) / 14.0).clamp(0.0, 1.0) * chartWidth;
+      // Room for a full arch around channel 1 and channel 13.
+      return left + ((ch + 1.5) / 17.0).clamp(0.0, 1.0) * chartWidth;
     }
     // Piecewise even spacing across standard 5 GHz ticks so all bands fit cleanly
     final ticks = _xChannels;
@@ -346,8 +347,8 @@ class _ChannelCurvePainter extends CustomPainter {
       ..color = c.ink3
       ..strokeWidth = 1.2;
 
-    // 1. Horizontal dBm gridlines (-20 to -100 step 10)
-    for (var dbm = -20; dbm >= -100; dbm -= 10) {
+    // 1. Horizontal dBm gridlines (-30 to -100 step 10)
+    for (var dbm = -30; dbm >= -100; dbm -= 10) {
       final y = _dbmToY(dbm.toDouble(), topPad, chartHeight);
       canvas.drawLine(Offset(leftPad, y), Offset(size.width - rightPad, y), gridPaint);
       if (dbm > -100) {
@@ -397,7 +398,14 @@ class _ChannelCurvePainter extends CustomPainter {
     canvas.drawLine(Offset(leftPad, bottomY), Offset(size.width - rightPad, bottomY), axisPaint);
 
     // 3. Draw each nearby Wi-Fi network as a smooth parabolic arch spanning its bandwidth
-    for (var i = 0; i < networks.length; i++) {
+    final placed = <Rect>[];
+    final labels = <(TextPainter, Offset)>[];
+    // Weak ones first, so the strong ones and yours stay on top.
+    final order = [for (var i = 0; i < networks.length; i++) i]
+      ..sort((a, b) => networks[a].isCurrentNetwork != networks[b].isCurrentNetwork
+          ? (networks[a].isCurrentNetwork ? 1 : -1)
+          : networks[a].levelDbm.compareTo(networks[b].levelDbm));
+    for (final i in order) {
       final ap = networks[i];
       final color = _curveColor(i, ap.isCurrentNetwork, c);
       final peakY = _dbmToY(ap.levelDbm.toDouble(), topPad, chartHeight);
@@ -424,13 +432,13 @@ class _ChannelCurvePainter extends CustomPainter {
         ..close();
 
       final fillPaint = Paint()
-        ..color = color.withValues(alpha: ap.isCurrentNetwork ? 0.24 : 0.14)
+        ..color = color.withValues(alpha: ap.isCurrentNetwork ? 0.28 : 0.08)
         ..style = PaintingStyle.fill;
 
       final strokePaint = Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = ap.isCurrentNetwork ? 2.4 : 1.7;
+        ..strokeWidth = ap.isCurrentNetwork ? 3 : 1.6;
 
       canvas.drawPath(path, fillPaint);
 
@@ -439,20 +447,41 @@ class _ChannelCurvePainter extends CustomPainter {
         ..quadraticBezierTo((x0 + x1) / 2, controlY, x1, bottomY);
       canvas.drawPath(outlinePath, strokePaint);
 
-      // SSID label right above the peak of the curve
-      final label = ap.isCurrentNetwork ? '${ap.ssid}*' : ap.ssid;
-      final labelX = (((x0 + x1) / 2) - label.length * 3.0).clamp(leftPad + 4, size.width - rightPad - 76);
-      final labelY = (peakY - 15).clamp(topPad, bottomY - 18);
-      _drawText(
-        canvas,
-        label,
-        Offset(labelX, labelY),
-        TextStyle(
-          fontSize: 11,
-          fontWeight: ap.isCurrentNetwork ? FontWeight.w700 : FontWeight.w600,
-          color: color,
-        ),
-      );
+    }
+
+    // 4. Names, strongest first. One that would cover another moves up, and
+    // after three tries it is left to the list below the chart.
+    for (final i in order.reversed) {
+      final ap = networks[i];
+      final tp = TextPainter(
+        text: TextSpan(
+            text: ap.ssid,
+            style: TextStyle(
+                fontFamily: AppTheme.font,
+                fontSize: ap.isCurrentNetwork ? 13 : 11,
+                height: 1.2,
+                // A halo keeps the name readable where it crosses a curve.
+                shadows: [for (var k = 0; k < 4; k++) Shadow(color: c.card, blurRadius: 3)],
+                fontWeight: ap.isCurrentNetwork ? FontWeight.w700 : FontWeight.w600,
+                color: _curveColor(i, ap.isCurrentNetwork, c))),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+      )..layout(maxWidth: 110);
+      final x = (_channelToX(ap.channel.toDouble(), leftPad, chartWidth) - tp.width / 2)
+          .clamp(leftPad + 4, math.max(leftPad + 4, size.width - rightPad - tp.width));
+      final peak = _dbmToY(ap.levelDbm.toDouble(), topPad, chartHeight);
+      for (var step = 0; step < 3; step++) {
+        final at = Offset(x.toDouble(), peak - 4 - tp.height * (step + 1));
+        final box = (at & tp.size).inflate(2);
+        if (at.dy < 0 || placed.any(box.overlaps)) continue;
+        placed.add(box);
+        labels.add((tp, at));
+        break;
+      }
+    }
+    for (final (tp, at) in labels) {
+      tp.paint(canvas, at);
     }
   }
 

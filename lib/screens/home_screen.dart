@@ -5,6 +5,7 @@ import '../models/router_models.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ui.dart';
+import 'limited_notice.dart';
 import 'line_panel.dart';
 import 'router_login_sheet.dart';
 
@@ -23,6 +24,8 @@ class HomeScreen extends StatelessWidget {
     if (profile == null) return const SizedBox.shrink();
     final (statusText, statusColor) = profile.isDemo
         ? (t('بيانات تجريبية', 'Demo data'), c.warn)
+        : state.isUpdatingQuietly
+        ? (t('آخر حالة معروفة، بنحدّثها', 'Last known state, updating'), c.ink3)
         : switch (state.link) {
             RouterLink.connecting => (t('بنتصل بالراوتر', 'Connecting to router'), c.ink3),
             RouterLink.full => (t('متصل بالراوتر', 'Connected to router'), c.ok),
@@ -82,15 +85,7 @@ class HomeScreen extends StatelessWidget {
             gap,
           ],
           if (state.link == RouterLink.limited) ...[
-            Notice(
-              icon: Icons.lock_outline_rounded,
-              color: c.warn,
-              title: t('الراوتر بيرد بس الدخول مش مؤكد', 'The router answers but login is not confirmed'),
-              body: t('هتشوف الأجهزة، لكن الحظر وتحديد السرعة ممكن ميشتغلوش.',
-                  'You can see devices, but blocking and speed limits may not work.'),
-              action: t('عدّل بيانات الدخول', 'Edit login details'),
-              onAction: () => showRouterLogin(context, state),
-            ),
+            LimitedNotice(state: state),
             gap,
           ],
           if (fresh.isNotEmpty) ...[

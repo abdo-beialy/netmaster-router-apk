@@ -71,6 +71,7 @@ class AppState extends ChangeNotifier {
   static const _kBlocksPrefix = 'nm_blocks_v1_';
   static const _kLimitsPrefix = 'nm_limits_v1_';
   static const _kDevicesPrefix = 'nm_devices_v1_';
+  static const _kLinkPrefix = 'nm_link_v1_';
   static const _kBaselinePrefix = 'nm_baseline_v1_';
 
   final FlutterSecureStorage _secureStorage;
@@ -85,6 +86,12 @@ class AppState extends ChangeNotifier {
   bool _isArabic = true;
   ThemeMode _themeMode = ThemeMode.system;
   bool _isRefreshing = false;
+
+  /// The login in progress. Commands wait for it instead of failing.
+  Future<DriverAuthResult>? _login;
+
+  /// Updating in the background while the last known state is on screen.
+  bool _quiet = false;
   RouterLink _link = RouterLink.offline;
   String _connectionMessage = '';
   String? _myIp;
@@ -126,6 +133,12 @@ class AppState extends ChangeNotifier {
   bool get isArabic => _isArabic;
   ThemeMode get themeMode => _themeMode;
   bool get isRefreshing => _isRefreshing;
+
+  /// Whether the user should see that the app is working.
+  bool get isBusy => !_quiet && (_isRefreshing || _login != null);
+
+  /// What is shown is from last time and is being checked now.
+  bool get isUpdatingQuietly => _quiet && (_isRefreshing || _login != null);
   bool get isLoadingWifi => _isLoadingWifi;
   RouterLink get link => _link;
   String get connectionMessage => _connectionMessage;
@@ -202,7 +215,8 @@ class AppState extends ChangeNotifier {
     _activeProfileId = prefs.getString(_kActiveProfileIdKey);
     if (activeProfile != null) {
       _loadSession(prefs, activeProfile!.id);
-      _link = RouterLink.connecting;
+      final last = prefs.getString('$_kLinkPrefix${activeProfile!.id}');
+      _link = RouterLink.values.asNameMap()[last] ?? RouterLink.connecting;
     }
     _scheduleTimer?.cancel();
     _scheduleTimer = Timer.periodic(const Duration(minutes: 1), (_) => enforceSchedules());
@@ -210,7 +224,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     unawaited(OuiLookup.load());
     unawaited(ScheduleAlarm.init().then((_) async => ScheduleAlarm.arm(await nextAlarm())));
-    if (activeProfile != null) unawaited(connectActiveProfile());
+    if (activeProfile != null) unawaited(connectActiveProfile(quiet: _link != RouterLink.connecting));
   }
 
   void _clearSession() {
@@ -223,29 +237,28 @@ class AppState extends ChangeNotifier {
     _hasInternet = null;
   }
 
-  /// Shows what was known last time right away; everything is marked offline
-  /// until the router confirms it.
+  /// Shows what was known last time right away, until the router answers.
   void _loadSession(SharedPreferences prefs, String id) {
     _clearSession();
     _blocks = _readMap(prefs, '$_kBlocksPrefix$id').map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
     _limits = _readMap(prefs, '$_kLimitsPrefix$id').map((k, v) => MapEntry(k, List<int>.from(v as List)));
     _devices = _readMap(prefs, '$_kDevicesPrefix$id')
         .entries
-        .map((e) => _decorate(_deviceFromJson(e.key, Map<String, dynamic>.from(e.value as Map)), null))
+        .map((e) => _decorate(_deviceFromJson(e.key, Map<String, dynamic>.from(e.value as Map), online: true), null))
         .toList();
   }
 
   static Map<String, dynamic> _deviceToJson(ConnectedDevice d) =>
-      {'ip': d.ip, 'host': d.hostname, 'vendor': d.vendor, 'kind': d.category.name, 'link': d.connectionType};
+      {'ip': d.ip, 'host': d.hostname, 'vendor': d.vendor, 'kind': d.category.name, 'link': d.connectionType, 'on': d.isOnline};
 
-  static ConnectedDevice _deviceFromJson(String mac, Map<String, dynamic> j) => ConnectedDevice(
+  static ConnectedDevice _deviceFromJson(String mac, Map<String, dynamic> j, {bool online = false}) => ConnectedDevice(
         mac: mac,
         ip: '${j['ip'] ?? ''}',
         hostname: '${j['host'] ?? ''}',
         vendor: '${j['vendor'] ?? ''}',
         category: DeviceCategory.values.asNameMap()['${j['kind']}'] ?? DeviceCategory.unknown,
         connectionType: '${j['link'] ?? ''}',
-        isOnline: false,
+        isOnline: online && j['on'] == true,
       );
 
   Future<void> _save(String key, Object value) async {
@@ -328,7 +341,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     await _persistProfiles();
     final prefs = await SharedPreferences.getInstance();
-    for (final k in [_kBlocksPrefix, _kLimitsPrefix, _kDevicesPrefix, _kBaselinePrefix]) {
+    for (final k in [_kBlocksPrefix, _kLimitsPrefix, _kDevicesPrefix, _kBaselinePrefix, _kLinkPrefix]) {
       await prefs.remove('$k$id');
     }
 
@@ -353,23 +366,27 @@ class AppState extends ChangeNotifier {
     await prefs.setString(_kProfilesKey, jsonEncode(_profiles.map((p) => p.toJson()).toList()));
   }
 
-  Future<void> connectActiveProfile() async {
+  /// With [quiet] the last known state stays on screen meanwhile.
+  Future<void> connectActiveProfile({bool quiet = false}) async {
     final profile = activeProfile;
     if (profile == null) return;
     final gen = ++_generation;
-    _link = RouterLink.connecting;
+    _quiet = quiet;
+    if (!quiet) _link = RouterLink.connecting;
     _isRefreshing = false;
-    notifyListeners();
 
     _driver?.dispose();
     final driver = _driver = _createDriver(profile);
     DriverAuthResult auth;
     try {
-      auth = await driver.connect();
+      final login = _login = driver.connect().timeout(const Duration(seconds: 15));
+      notifyListeners();
+      auth = await login;
     } catch (e) {
       auth = DriverAuthResult(success: false, message: '$e');
     }
     if (gen != _generation) return;
+    _login = null;
     _link = !auth.success ? RouterLink.offline : (auth.limited ? RouterLink.limited : RouterLink.full);
     _connectionMessage = auth.message;
     notifyListeners();
@@ -377,7 +394,10 @@ class AppState extends ChangeNotifier {
   }
 
   /// Pull to refresh. Reconnects first when the last attempt failed.
-  Future<void> reload() => _link == RouterLink.offline ? connectActiveProfile() : refreshAll();
+  Future<void> reload() {
+    _quiet = false;
+    return _link == RouterLink.full ? refreshAll() : connectActiveProfile();
+  }
 
   /// Each part shows up as soon as it is ready instead of waiting for all.
   Future<void> refreshAll() async {
@@ -397,8 +417,20 @@ class AppState extends ChangeNotifier {
       if (capabilities.supportsSms) _guard(gen, driver.fetchSms, (v) => _smsList = v),
     ]);
     if (gen != _generation) return;
+    // A login that lets us read nothing is not a login.
+    if (_link == RouterLink.full &&
+        !activeProfile!.isDemo &&
+        !_wifiConfig.loadedFromRouter &&
+        !_devices.any((d) => d.hasRealMac)) {
+      _link = RouterLink.limited;
+    }
     _isRefreshing = false;
+    _quiet = false;
     notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_kLinkPrefix${activeProfile!.id}';
+    // Being out of the house says nothing about the next launch.
+    _link == RouterLink.offline ? await prefs.remove(key) : await prefs.setString(key, _link.name);
   }
 
   /// Any one of these answering means the line works.
@@ -471,7 +503,7 @@ class AppState extends ChangeNotifier {
       ];
       notifyListeners();
       await _save('$_kDevicesPrefix$id',
-          {for (final d in _devices.where((d) => d.hasRealMac)) d.mac: _deviceToJson(d)});
+          {for (final d in _devices) d.mac: _deviceToJson(d)});
       await enforceSchedules();
     } catch (_) {}
   }
@@ -531,10 +563,21 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> _loggedIn() async {
+    final login = _login;
+    if (login == null) return true;
+    try {
+      return (await login).success;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<CommandResult> setBlocked(ConnectedDevice device, bool block, {String by = 'user'}) async {
     final driver = _driver;
     if (driver == null || !device.hasRealMac) return CommandResult.failed;
     final gen = _generation;
+    if (!await _loggedIn()) return CommandResult.failed;
     final id = activeProfile!.id;
     final result = await driver.setDeviceBlocked(device.mac, block);
     if (!result.accepted || gen != _generation) return result;
@@ -552,6 +595,7 @@ class AppState extends ChangeNotifier {
     final driver = _driver;
     if (driver == null) return CommandResult.failed;
     final gen = _generation;
+    if (!await _loggedIn()) return CommandResult.failed;
     final id = activeProfile!.id;
     final result = await driver.setDeviceSpeedLimit(device.mac, device.ip, downMbps, upMbps);
     if (!result.accepted || gen != _generation) return result;
@@ -750,13 +794,16 @@ class AppState extends ChangeNotifier {
     if (!_ready || activeProfile == null) return;
     await _reloadBlocks();
     notifyListeners();
-    await reload();
+    if (_login != null || _isRefreshing) return;
+    // A short trip to another app must not look like a fresh start.
+    _quiet = true;
+    _link == RouterLink.offline ? await connectActiveProfile(quiet: true) : await refreshAll();
   }
 
   /// While the app is open it checks every minute; [ScheduleAlarm] does the
   /// same work when it is closed.
   Future<void> enforceSchedules({DateTime? at}) async {
-    if (_enforcing || _driver == null || _link == RouterLink.connecting) return;
+    if (_enforcing || _driver == null || _login != null) return;
     _enforcing = true;
     try {
       await _reloadBlocks();

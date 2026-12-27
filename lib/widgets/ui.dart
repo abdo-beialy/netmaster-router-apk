@@ -14,7 +14,7 @@ class Panel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
         color: context.c.card,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(24),
         clipBehavior: Clip.antiAlias,
         child: InkWell(onTap: onTap, child: Padding(padding: padding, child: SizedBox(width: double.infinity, child: child))),
       );
@@ -35,7 +35,7 @@ class HeroPanel extends StatelessWidget {
       data: _theme,
       child: Material(
         color: color,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(30),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
@@ -105,7 +105,7 @@ class Segments extends StatelessWidget {
     final c = context.c;
     return Container(
       padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(color: c.line, borderRadius: BorderRadius.circular(14)),
+      decoration: BoxDecoration(color: c.line, borderRadius: BorderRadius.circular(18)),
       child: Row(children: [
         for (var i = 0; i < labels.length; i++)
           Expanded(
@@ -121,13 +121,13 @@ class Segments extends StatelessWidget {
                   constraints: const BoxConstraints(minHeight: 44),
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: i == selected ? c.ink : c.ink.withValues(alpha: 0),
-                    borderRadius: BorderRadius.circular(11),
+                    color: i == selected ? c.card : c.card.withValues(alpha: 0),
+                    borderRadius: BorderRadius.circular(14),
                   ),
                   child: Text(labels[i],
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: context.text.labelLarge?.copyWith(fontSize: 14, color: i == selected ? c.bg : c.ink2)),
+                      style: context.text.labelLarge?.copyWith(fontSize: 14, color: i == selected ? c.ink : c.ink2)),
                 ),
               ),
             ),
@@ -155,7 +155,7 @@ Color kindColor(DeviceCategory kind) => switch (kind) {
       DeviceCategory.tv => const Color(0xFFD63636),
       DeviceCategory.console => const Color(0xFFA87400),
       DeviceCategory.iot => const Color(0xFF2A9D48),
-      DeviceCategory.unknown => const Color(0xFF66756B),
+      DeviceCategory.unknown => const Color(0xFF5E6F84),
     };
 
 class DeviceGlyph extends StatelessWidget {

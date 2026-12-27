@@ -30,6 +30,17 @@ class ScannedWifiAp {
     required this.is5Ghz,
     this.isCurrentNetwork = false,
   }) : primaryChannel = primaryChannel ?? channel;
+
+  ScannedWifiAp asOwn() => ScannedWifiAp(
+      ssid: ssid,
+      bssid: bssid,
+      frequencyMhz: frequencyMhz,
+      channel: channel,
+      primaryChannel: primaryChannel,
+      channelWidthMhz: channelWidthMhz,
+      levelDbm: levelDbm,
+      is5Ghz: is5Ghz,
+      isCurrentNetwork: true);
 }
 
 class ChannelScore {
@@ -188,11 +199,32 @@ class WifiChannelAnalyzer {
     }
   }
 
+  /// "Home 4G" and "Home-5G" are one router: the name without its band.
+  static String _family(String ssid) =>
+      ssid.toLowerCase().replaceFirst(RegExp(r'[\s_\-.]*(2\.4|2|4|5)\s*g(hz)?$'), '').trim();
+
+  /// The phone joins one band only, so find the same router on the other one.
+  static List<ScannedWifiAp> _markOwn(List<ScannedWifiAp> aps, String? ssid) {
+    final family = ssid == null ? '' : _family(ssid);
+    if (family.isEmpty) return aps;
+    final out = List.of(aps);
+    for (final five in [false, true]) {
+      if (out.any((a) => a.is5Ghz == five && a.isCurrentNetwork)) continue;
+      ScannedWifiAp? own;
+      for (final a in out) {
+        if (a.is5Ghz == five && _family(a.ssid) == family && (own == null || a.levelDbm > own.levelDbm)) own = a;
+      }
+      if (own != null) out[out.indexOf(own)] = own.asOwn();
+    }
+    return out;
+  }
+
   /// Pure deterministic analyzer (unit-testable without Android hardware).
   static ChannelAnalysisReport analyzeNetworks(
     List<ScannedWifiAp> aps, {
     String? currentSsid,
   }) {
+    aps = _markOwn(aps, currentSsid);
     final aps24 = aps.where((a) => !a.is5Ghz).toList();
     final aps5 = aps.where((a) => a.is5Ghz).toList();
 

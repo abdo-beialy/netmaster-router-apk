@@ -181,8 +181,8 @@ void main() {
   });
 
   test('Update fallback version matches pubspec release (no update loop)', () {
-    expect(AppUpdateService.currentVersion, '1.1.1');
-    expect(AppUpdateService.isNewerVersion('1.1.1', AppUpdateService.currentVersion), isFalse);
+    expect(AppUpdateService.currentVersion, '1.2.0');
+    expect(AppUpdateService.isNewerVersion('1.2.0', AppUpdateService.currentVersion), isFalse);
   });
 
   test('DZS wifi parser reads Broadcom JS vars and JSON', () {
@@ -221,5 +221,23 @@ void main() {
     expect(w(DateTime(2026, 12, 28, 12, 0)), isFalse);
     expect(w(DateTime(2026, 12, 27, 23, 30), days: [1]), isFalse); // Mon only
     expect(w(DateTime(2026, 12, 28, 6, 0), days: [7]), isTrue); // Sun schedule spills
+  });
+
+  test('the other band of the same router is yours, not a neighbor', () {
+    const aps = [
+      ScannedWifiAp(ssid: 'Home 5G', bssid: 'a', frequencyMhz: 5180, channel: 42, primaryChannel: 36, channelWidthMhz: 80, levelDbm: -50, is5Ghz: true, isCurrentNetwork: true),
+      ScannedWifiAp(ssid: 'Home 4G', bssid: 'b', frequencyMhz: 2412, channel: 1, levelDbm: -45, is5Ghz: false),
+      ScannedWifiAp(ssid: 'Other 4G', bssid: 'c', frequencyMhz: 2437, channel: 6, levelDbm: -80, is5Ghz: false),
+    ];
+    final r = WifiChannelAnalyzer.analyzeNetworks(aps, currentSsid: 'Home 5G');
+    expect(r.currentChannel24, 1);
+    expect(r.bestChannel24, 1);
+    expect(r.networks.where((n) => n.isCurrentNetwork).length, 2);
+  });
+
+  test('DZS session key', () {
+    expect(DzsZnidFtthDriver.sessionKeyOf("var sessionKey='846930886';"), '846930886');
+    expect(DzsZnidFtthDriver.sessionKeyOf("loc += '&sessionKey=12345';"), '12345');
+    expect(DzsZnidFtthDriver.sessionKeyOf('<html></html>'), isNull);
   });
 }

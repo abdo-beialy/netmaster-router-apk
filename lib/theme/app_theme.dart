@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// NetBig colors: deep green and bright lime, plus one color per device kind
+/// NetBig colors: navy and sky blue, plus one color per device kind
 /// (see [kindColor] in widgets/ui.dart). Amber and red mean warning and danger.
 class Palette extends ThemeExtension<Palette> {
   final Color bg, card, line, ink, ink2, ink3, accent, onAccent, pop, onPop, hero, ok, warn, danger;
@@ -23,34 +23,34 @@ class Palette extends ThemeExtension<Palette> {
   });
 
   static const light = Palette._(
-    bg: Color(0xFFF1F6EE),
+    bg: Color(0xFFF2F6FB),
     card: Color(0xFFFFFFFF),
-    line: Color(0xFFDCE6D8),
-    ink: Color(0xFF0F2417),
-    ink2: Color(0xFF43574A),
-    ink3: Color(0xFF5F7266),
-    accent: Color(0xFF1C7A34),
+    line: Color(0xFFDBE5F0),
+    ink: Color(0xFF0B1B2E),
+    ink2: Color(0xFF43556A),
+    ink3: Color(0xFF5D6E83),
+    accent: Color(0xFF0A66C2),
     onAccent: Color(0xFFFFFFFF),
-    pop: Color(0xFFB6F03C),
-    onPop: Color(0xFF10240F),
-    hero: Color(0xFF10351D),
+    pop: Color(0xFF8FD3FF),
+    onPop: Color(0xFF06233D),
+    hero: Color(0xFF0A2A52),
     ok: Color(0xFF1C7A34),
     warn: Color(0xFF8A5D00),
     danger: Color(0xFFCC1F36),
   );
 
   static const dark = Palette._(
-    bg: Color(0xFF0A110C),
-    card: Color(0xFF141D17),
-    line: Color(0xFF2A382E),
-    ink: Color(0xFFF1F7EE),
-    ink2: Color(0xFFB9C7BC),
-    ink3: Color(0xFF8FA094),
-    accent: Color(0xFFB6F03C),
-    onAccent: Color(0xFF10240F),
-    pop: Color(0xFFB6F03C),
-    onPop: Color(0xFF10240F),
-    hero: Color(0xFF173D24),
+    bg: Color(0xFF07101B),
+    card: Color(0xFF101C2B),
+    line: Color(0xFF24364B),
+    ink: Color(0xFFEFF6FD),
+    ink2: Color(0xFFB5C4D4),
+    ink3: Color(0xFF8C9DB0),
+    accent: Color(0xFF8FD3FF),
+    onAccent: Color(0xFF06233D),
+    pop: Color(0xFF8FD3FF),
+    onPop: Color(0xFF06233D),
+    hero: Color(0xFF10305A),
     ok: Color(0xFF5FD37A),
     warn: Color(0xFFF0C04A),
     danger: Color(0xFFFF7383),
@@ -96,7 +96,7 @@ class AppTheme {
   static ThemeData _build(Palette c, Brightness brightness) {
     TextStyle style(double size, FontWeight weight, Color color, [double height = 1.4]) =>
         TextStyle(fontFamily: font, fontSize: size, fontWeight: weight, color: color, height: height, letterSpacing: 0);
-    final button = RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
+    final button = RoundedRectangleBorder(borderRadius: BorderRadius.circular(18));
     OutlineInputBorder border(Color color, [double w = 1]) =>
         OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: color, width: w));
 
@@ -138,10 +138,11 @@ class AppTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: style(20, FontWeight.w700, c.ink),
+        toolbarHeight: 64,
+        titleTextStyle: style(26, FontWeight.w700, c.ink, 1.2),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: c.card,
+        backgroundColor: Colors.transparent,
         indicatorColor: c.pop,
         elevation: 0,
         height: 68,
@@ -178,8 +179,8 @@ class AppTheme {
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? Colors.white : c.ink3),
-        trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? const Color(0xFF2A9D48) : c.bg),
-        trackOutlineColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? const Color(0xFF2A9D48) : c.line),
+        trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? const Color(0xFF1C7FE0) : c.bg),
+        trackOutlineColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? const Color(0xFF1C7FE0) : c.line),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: c.accent,
@@ -192,14 +193,14 @@ class AppTheme {
       ),
       chipTheme: ChipThemeData(
         backgroundColor: c.card,
-        selectedColor: c.ink,
+        selectedColor: c.accent,
         disabledColor: c.bg,
         side: BorderSide(color: c.line),
         labelStyle: style(13.5, FontWeight.w600, c.ink2),
         secondaryLabelStyle: style(13.5, FontWeight.w600, c.bg),
         showCheckmark: false,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        shape: const StadiumBorder(),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,

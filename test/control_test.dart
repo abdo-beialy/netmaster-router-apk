@@ -96,10 +96,12 @@ void main() {
     final s = await open(FakeRouter()..connectHangs = true);
     expect(sw.elapsedMilliseconds, lessThan(1000));
     expect(s.isReady, isTrue);
-    expect(s.link, RouterLink.connecting);
-    // Last known devices are shown, marked offline until confirmed.
+    // Opens on the last known state; the login happens in the background.
+    expect(s.link, RouterLink.full);
+    expect(s.isBusy, isFalse);
+    expect(s.isUpdatingQuietly, isTrue);
     expect(s.devices.map((d) => d.hostname), containsAll(['LivingRoomTV', 'Work-Laptop']));
-    expect(s.onlineCount, 0);
+    expect(s.onlineCount, 2);
     s.dispose();
   });
 

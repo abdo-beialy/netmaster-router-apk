@@ -7,10 +7,13 @@ import '../services/router_driver.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ui.dart';
 import 'device_screen.dart';
+import 'limited_notice.dart';
 
 /// Says what really happened after a command, including "we are not sure".
 String commandMessage(AppState state, CommandResult r, {required String done}) => switch (r) {
       CommandResult.confirmed => done,
+      CommandResult.sent when state.link == RouterLink.limited => state.t(
+          'التطبيق لسه مش داخل على الراوتر، فالأمر متنفذش.', 'The app is not logged in to the router yet, so nothing changed.'),
       CommandResult.sent => state.t('الأمر اتبعت، بس الراوتر مأكدش التنفيذ. جرّب من الجهاز نفسه.',
           'Sent, but the router did not confirm it. Check on the device itself.'),
       CommandResult.failed => state.t('الراوتر منفذش الأمر. راجع بيانات الدخول أو جرّب تاني.',
@@ -93,7 +96,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
             ]),
           ),
           const SizedBox(height: 12),
-          if (noMacs) ...[
+          if (state.link == RouterLink.limited) ...[
+            LimitedNotice(state: state),
+            const SizedBox(height: 12),
+          ] else if (noMacs) ...[
             Notice(
               icon: Icons.info_outline_rounded,
               color: context.c.warn,
@@ -107,7 +113,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 24),
               child: Text(
-                state.isRefreshing || state.link == RouterLink.connecting
+                state.isRefreshing || state.isBusy || state.isUpdatingQuietly
                     ? t('بندوّر على الأجهزة…', 'Looking for devices…')
                     : all.isEmpty
                         ? t('ملقيناش أجهزة. اسحب لتحت عشان ندوّر تاني.', 'No devices found. Pull down to look again.')

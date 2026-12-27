@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../main.dart' show AppUpdate;
 import '../services/app_state.dart';
@@ -245,6 +246,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Text(_runningDiag ? t('بنفحص…', 'Checking…') : t('افحص الراوتر', 'Check router')),
             ),
             if (_diagOutput != null) ...[
+              const SizedBox(height: 10),
+              OutlinedButton(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: _diagOutput!));
+                    if (context.mounted) toast(context, t('اتنسخ', 'Copied'));
+                  },
+                  child: Text(t('انسخ النتيجة', 'Copy result'))),
               const SizedBox(height: 14),
               Container(
                 padding: const EdgeInsets.all(14),

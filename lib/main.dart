@@ -142,7 +142,7 @@ class _MainShellState extends State<MainShell> {
         title: Text(titles[_tab]),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(3),
-          child: state.isRefreshing || state.link == RouterLink.connecting
+          child: state.isBusy
               ? const LinearProgressIndicator(minHeight: 3)
               : const SizedBox(height: 3),
         ),
@@ -154,20 +154,32 @@ class _MainShellState extends State<MainShell> {
         WifiScreen(state: state),
         SettingsScreen(state: state, update: update),
       ]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: [
-          for (var i = 0; i < titles.length; i++)
-            NavigationDestination(
-              label: titles[i],
-              icon: Badge(
-                isLabelVisible: (i == 4 && _info != null) || (i == 1 && state.unknownDevices.isNotEmpty),
-                backgroundColor: context.c.accent,
-                child: Icon(icons[i]),
+      // Floats above the page edge instead of a full-width bar.
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+              color: context.c.card, borderRadius: BorderRadius.circular(28), border: Border.all(color: context.c.line)),
+          child: MediaQuery.removePadding(
+            context: context,
+            removeBottom: true,
+            child: NavigationBar(
+                selectedIndex: _tab,
+                onDestinationSelected: (i) => setState(() => _tab = i),
+                destinations: [
+                  for (var i = 0; i < titles.length; i++)
+                    NavigationDestination(
+                      label: titles[i],
+                      icon: Badge(
+                        isLabelVisible: (i == 4 && _info != null) || (i == 1 && state.unknownDevices.isNotEmpty),
+                        backgroundColor: context.c.accent,
+                        child: Icon(icons[i]),
+                      ),
+                    ),
+                ],
               ),
-            ),
-        ],
+          ),
+        ),
       ),
     );
   }

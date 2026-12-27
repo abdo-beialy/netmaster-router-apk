@@ -202,7 +202,7 @@ class _WifiFormState extends State<_WifiForm> {
         );
 
     if (!w.loadedFromRouter) {
-      if (state.isLoadingWifi || state.link == RouterLink.connecting) {
+      if (state.isLoadingWifi || state.isBusy || state.isUpdatingQuietly) {
         return Center(child: Text(t('بنقرا إعدادات الواي فاي…', 'Reading Wi-Fi settings…'), style: context.text.bodyLarge));
       }
       return message(t('الراوتر مدّاناش إعدادات الواي فاي', 'The router did not share its Wi-Fi settings'),
