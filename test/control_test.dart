@@ -141,6 +141,41 @@ void main() {
     s.dispose();
   });
 
+  test('schedule runs with the app closed, only on the home network', () async {
+    final router = FakeRouter();
+    var s = await open(router);
+    await s.addOrUpdateProfile(profile);
+    await until(() => s.devices.length == 2 && !s.isRefreshing);
+    // A window that is off right now, so the open app does nothing itself.
+    final base = DateTime.now().add(const Duration(hours: 3));
+    String hhmm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    await s.saveSchedule(s.deviceByMac(FakeRouter.tv)!,
+        enabled: true, start: hhmm(base), end: hhmm(base.add(const Duration(hours: 2))), days: const []);
+    s.dispose();
+    Future<bool> alarm(Duration after, {String gw = '192.0.2.1'}) => AppState.runSchedulesInBackground(
+        gateway: () async => gw, at: base.add(after), createDriver: (_) => router);
+
+    expect(await alarm(const Duration(minutes: 5), gw: '10.0.0.1'), isFalse);
+    expect(router.blocked, isEmpty);
+    // Still waiting, so it comes back in minutes rather than at the end time.
+    final t = base.add(const Duration(minutes: 5));
+    expect((await AppState.nextAlarm(at: t))!.difference(t).inMinutes, 10);
+    expect(await alarm(const Duration(minutes: 5)), isTrue);
+    expect(router.blocked, {FakeRouter.tv});
+    expect(await alarm(const Duration(hours: 2, minutes: 5)), isTrue);
+    expect(router.blocked, isEmpty);
+  });
+
+  test('next schedule change', () {
+    final sunday = DateTime(2026, 12, 27, 20);
+    Map<String, Map<String, dynamic>> one(List<int> days, {bool on = true}) =>
+        {'m': {'enabled': on, 'start': '23:00', 'end': '07:00', 'days': days}};
+    expect(AppState.nextChange(one(const []), sunday), DateTime(2026, 12, 27, 23));
+    expect(AppState.nextChange(one(const []), DateTime(2026, 12, 27, 23)), DateTime(2026, 12, 28, 7));
+    expect(AppState.nextChange(one(const [3]), sunday), DateTime(2026, 12, 30, 23));
+    expect(AppState.nextChange(one(const [], on: false), sunday), isNull);
+  });
+
   test('devices from the first scan are known, later ones are new', () async {
     final router = FakeRouter()..blocked.add(FakeRouter.pc);
     final s = await open(router);

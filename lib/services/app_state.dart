@@ -12,6 +12,7 @@ import '../models/router_models.dart';
 import 'device_naming.dart';
 import 'oui_lookup.dart';
 import 'router_driver.dart';
+import 'schedule_alarm.dart';
 import 'speed_test.dart';
 
 class SpeedTestResult {
@@ -208,6 +209,7 @@ class AppState extends ChangeNotifier {
     _ready = true;
     notifyListeners();
     unawaited(OuiLookup.load());
+    unawaited(ScheduleAlarm.init().then((_) async => ScheduleAlarm.arm(await nextAlarm())));
     if (activeProfile != null) unawaited(connectActiveProfile());
   }
 
@@ -597,6 +599,7 @@ class AppState extends ChangeNotifier {
         (d) => d.copyWith(scheduleEnabled: enabled, scheduleStart: start, scheduleEnd: end, scheduleDays: days));
     await _save(_kSchedulesKey, _schedules);
     await enforceSchedules();
+    await ScheduleAlarm.arm(await nextAlarm());
   }
 
   /// Parental schedule: is [now] inside the device's cut-off window?
@@ -623,13 +626,140 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  /// App-side enforcement: while the app runs it blocks/releases scheduled
-  /// devices through the router. Who was blocked by a schedule is saved, so a
-  /// device is released on the next launch even if the app was closed.
+  /// The next moment any schedule starts or ends, or null when none is on.
+  static DateTime? nextChange(Map<String, Map<String, dynamic>> schedules, DateTime now) {
+    DateTime? best;
+    for (final s in schedules.values) {
+      if (s['enabled'] != true) continue;
+      bool active(DateTime t) => _isActive(s, t);
+      for (var day = 0; day <= 8; day++) {
+        for (final key in const ['start', 'end']) {
+          final p = '${s[key]}'.split(':').map(int.tryParse).toList();
+          if (p.length != 2 || p.contains(null)) continue;
+          final t = DateTime(now.year, now.month, now.day + day, p[0]!, p[1]!);
+          if (!t.isAfter(now) || (best != null && !t.isBefore(best))) continue;
+          if (active(t) != active(t.subtract(const Duration(minutes: 1)))) best = t;
+        }
+      }
+    }
+    return best;
+  }
+
+  static bool _isActive(Map<String, dynamic> s, DateTime now) => isInScheduleWindow(
+      enabled: s['enabled'] == true,
+      start: '${s['start']}',
+      end: '${s['end']}',
+      days: ((s['days'] as List?) ?? const []).map((e) => (e as num).toInt()).toList(),
+      now: now);
+
+  static Map<String, Map<String, dynamic>> _readNested(SharedPreferences prefs, String key) =>
+      _readMap(prefs, key).map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
+
+  /// Devices a schedule still has to block (true) or release (false).
+  static Map<String, bool> _due(
+          Map<String, Map<String, dynamic>> schedules, Map<String, Map<String, dynamic>> blocks, DateTime now) =>
+      {
+        for (final e in schedules.entries)
+          if (_isActive(e.value, now) && !blocks.containsKey(e.key)) e.key: true,
+        for (final e in blocks.entries)
+          if (e.value['by'] == 'schedule' && !(schedules[e.key] != null && _isActive(schedules[e.key]!, now)))
+            e.key: false,
+      };
+
+  /// When the alarm should ring: soon if something is still waiting (say, the
+  /// phone was out of the house), otherwise at the next start or end.
+  static Future<DateTime?> nextAlarm({DateTime? at}) async {
+    final now = at ?? DateTime.now();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final schedules = _readNested(prefs, _kSchedulesKey);
+    final id = prefs.getString(_kActiveProfileIdKey);
+    final waiting = _due(schedules, _readNested(prefs, '$_kBlocksPrefix$id'), now).isNotEmpty;
+    return waiting ? now.add(ScheduleAlarm.retry) : nextChange(schedules, now);
+  }
+
+  /// Runs from the alarm with no screen open: only sends what is due.
+  /// Returns false when it should be tried again shortly, e.g. the phone is
+  /// not on the home Wi-Fi yet.
+  static Future<bool> runSchedulesInBackground({
+    required Future<String?> Function() gateway,
+    DateTime? at,
+    FlutterSecureStorage storage = const FlutterSecureStorage(),
+    RouterDriver Function(RouterProfile) createDriver = RouterDriverFactory.create,
+  }) async {
+    final now = at ?? DateTime.now();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final profiles = (jsonDecode(prefs.getString(_kProfilesKey) ?? '[]') as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    if (profiles.isEmpty) return true;
+    final activeId = prefs.getString(_kActiveProfileIdKey);
+    final map = profiles.where((p) => p['id'] == activeId).firstOrNull ?? profiles.first;
+    final id = '${map['id']}';
+    final schedules = _readNested(prefs, _kSchedulesKey);
+    final blocks = _readNested(prefs, '$_kBlocksPrefix$id');
+    final known = _readNested(prefs, '$_kDevicesPrefix$id');
+
+    final due = _due(schedules, blocks, now);
+    if (due.isEmpty) return true;
+
+    final password = await storage.read(key: '$_kPwdPrefix$id') ?? '';
+    final profile = RouterProfile.fromJson(map, password: password);
+    // Never send the router login to some other network's router.
+    if (!profile.isDemo && await gateway() != profile.gatewayIp) return false;
+
+    final driver = createDriver(profile);
+    var done = true;
+    try {
+      if (!(await driver.connect()).success) return false;
+      for (final MapEntry(key: mac, value: block) in due.entries) {
+        final r = await driver.setDeviceBlocked(mac, block);
+        if (r == CommandResult.failed) done = false;
+        if (!r.accepted) continue;
+        // The app may be open too, so change the saved list, not a copy.
+        await prefs.reload();
+        final latest = _readNested(prefs, '$_kBlocksPrefix$id');
+        block ? latest[mac] = {...?known[mac], 'by': 'schedule'} : latest.remove(mac);
+        await prefs.setString('$_kBlocksPrefix$id', jsonEncode(latest));
+      }
+    } finally {
+      driver.dispose();
+    }
+    return done;
+  }
+
+  /// Picks up blocks the background alarm made while this screen was away.
+  Future<void> _reloadBlocks() async {
+    final id = activeProfile?.id;
+    if (id == null) return;
+    final gen = _generation;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (gen != _generation) return;
+    final before = _blocks;
+    _blocks = _readNested(prefs, '$_kBlocksPrefix$id');
+    // Only what changed: the router may also block devices we did not.
+    _devices = [
+      for (final d in _devices)
+        before.containsKey(d.mac) == _blocks.containsKey(d.mac) ? d : d.copyWith(isBlocked: _blocks.containsKey(d.mac)),
+    ];
+  }
+
+  Future<void> onResumed() async {
+    if (!_ready || activeProfile == null) return;
+    await _reloadBlocks();
+    notifyListeners();
+    await reload();
+  }
+
+  /// While the app is open it checks every minute; [ScheduleAlarm] does the
+  /// same work when it is closed.
   Future<void> enforceSchedules({DateTime? at}) async {
     if (_enforcing || _driver == null || _link == RouterLink.connecting) return;
     _enforcing = true;
     try {
+      await _reloadBlocks();
       final now = at ?? DateTime.now();
       for (final d in List.of(_devices)) {
         final inWindow = isInScheduleWindow(

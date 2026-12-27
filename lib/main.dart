@@ -67,6 +67,8 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
+  late final _lifecycle = AppLifecycleListener(onResume: state.onResumed);
+
   int _tab = 0;
   AppUpdateInfo? _info;
   bool _checking = false;
@@ -78,10 +80,17 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
+    _lifecycle;
     AppUpdateService.installedVersion().then((v) {
       if (mounted) setState(() => _installed = v);
     });
     _check(silent: true);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   Future<void> _check({bool silent = false}) async {

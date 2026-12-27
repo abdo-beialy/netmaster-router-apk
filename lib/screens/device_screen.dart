@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/router_models.dart';
 import '../services/app_state.dart';
 import '../services/device_naming.dart';
+import '../services/schedule_alarm.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ui.dart';
 import 'devices_screen.dart';
@@ -326,7 +327,16 @@ class _SchedulePanel extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Expanded(child: Text(t('وقف النت في مواعيد', 'Cut internet on a schedule'), style: context.text.titleMedium)),
-          Switch(value: device.scheduleEnabled, onChanged: (v) => _save(enabled: v)),
+          Switch(
+              value: device.scheduleEnabled,
+              onChanged: (v) async {
+                _save(enabled: v);
+                if (!v || await ScheduleAlarm.requestUnrestricted() || !context.mounted) return;
+                toast(
+                    context,
+                    t('من غير إذن البطارية، الميعاد ممكن يتأخر والتطبيق مقفول.',
+                        'Without the battery permission, the schedule may run late while the app is closed.'));
+              }),
         ]),
         if (device.scheduleEnabled) ...[
           const SizedBox(height: 12),
@@ -352,8 +362,8 @@ class _SchedulePanel extends StatelessWidget {
           ]),
           const SizedBox(height: 10),
           Text(
-              t('المواعيد بتشتغل والتطبيق مفتوح. لو قفلته وقت الوقف، النت هيرجع للجهاز أول ما تفتح التطبيق بعد الميعاد.',
-                  'The schedule works while the app is open. If you close it during cut-off, internet returns when you next open the app after the end time.'),
+              t('بتشتغل حتى والتطبيق مقفول، بشرط موبايلك يكون شغال وعلى واي فاي البيت وقت الميعاد. لو كنت برة، هتتنفذ لما ترجع.',
+                  'Works even with the app closed, as long as this phone is on and on your home Wi-Fi at that time. If you are out, it runs when you are back.'),
               style: context.text.bodySmall),
         ],
       ]),
