@@ -241,7 +241,8 @@ void main() {
       final server = await HttpServer.bind('127.0.0.1', 0);
       // The whole server sends 10 MB/s = 80 Mbps, shared by all connections.
       final active = <HttpResponse>{};
-      final chunk = List.filled(50000, 1);
+      // One connection may get all of it, before the others have joined.
+      final chunk = List.filled(200000, 1);
       final timer = Timer.periodic(const Duration(milliseconds: 20), (_) {
         for (final r in active) {
           r.add(chunk.sublist(0, 200000 ~/ active.length));
