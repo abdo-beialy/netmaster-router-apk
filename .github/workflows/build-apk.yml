@@ -52,14 +52,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          APP_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
           COMMIT_SHORT=$(git rev-parse --short HEAD)
           DATE_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
-          NOTES="Automatic release build from commit \`$COMMIT_SHORT\` ($DATE_UTC). Download **NetMaster-latest.apk** directly to your Android phone."
+          NOTES="Automatic release build **v$APP_VER** from commit \`$COMMIT_SHORT\` ($DATE_UTC). Download **NetMaster-latest.apk** directly to your Android phone."
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest dist/NetMaster-latest.apk --clobber
-            gh release edit latest --title "NetMaster Latest APK ($COMMIT_SHORT)" --notes "$NOTES"
+            gh release edit latest --title "NetMaster v$APP_VER ($COMMIT_SHORT)" --notes "$NOTES"
           else
             gh release create latest dist/NetMaster-latest.apk \
-              --title "NetMaster Latest APK ($COMMIT_SHORT)" \
+              --title "NetMaster v$APP_VER ($COMMIT_SHORT)" \
               --notes "$NOTES"
           fi

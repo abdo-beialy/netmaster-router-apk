@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 
-import 'screens/dashboard_screen.dart';
-import 'screens/devices_screen.dart';
-import 'screens/line_health_screen.dart';
-import 'screens/routers_screen.dart';
+import 'screens/add_router_wizard.dart';
+import 'screens/home_devices_screen.dart';
+import 'screens/router_settings_screen.dart';
 import 'screens/wifi_screen.dart';
 import 'services/app_state.dart';
+import 'services/update_service.dart';
 import 'theme/app_theme.dart';
 
 void main() async {
@@ -35,7 +35,9 @@ class NetMasterApp extends StatelessWidget {
               child: child ?? const SizedBox.shrink(),
             );
           },
-          home: MainShell(state: state),
+          home: state.hasProfiles
+              ? MainShell(state: state)
+              : AddRouterWizard(state: state, canCancel: false),
         );
       },
     );
@@ -53,78 +55,127 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _tabIndex = 0;
+  AppUpdateInfo? _availableUpdate;
+  bool _checkingUpdate = false;
+  double? _updateProgress;
 
-  void _navigate(int index) {
-    setState(() => _tabIndex = index);
+  @override
+  void initState() {
+    super.initState();
+    _checkForUpdate(silent: true);
+  }
+
+  Future<void> _checkForUpdate({bool silent = false}) async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    final info = await AppUpdateService.checkForUpdate();
+    if (!mounted) return;
+    setState(() {
+      _checkingUpdate = false;
+      _availableUpdate = info;
+    });
+    if (!silent && info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            widget.state.isArabic
+                ? 'أنت تستخدم أحدث نسخة (v${AppUpdateService.currentVersion})'
+                : 'You are on the latest version (v${AppUpdateService.currentVersion})',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _installUpdate() async {
+    final info = _availableUpdate;
+    if (info == null || _updateProgress != null) return;
+    setState(() => _updateProgress = 0.02);
+
+    final ok = await AppUpdateService.downloadAndInstall(
+      info.downloadUrl,
+      onProgress: (p) {
+        if (mounted) setState(() => _updateProgress = p);
+      },
+    );
+
+    if (!mounted) return;
+    setState(() => _updateProgress = null);
+
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            widget.state.isArabic
+                ? 'تعذر تثبيت التحديث — تأكد من السماح بتثبيت التطبيقات من هذا المصدر'
+                : 'Could not launch installer — allow installing unknown apps if prompted',
+          ),
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final s = widget.state.s;
-    final hasRouter = widget.state.hasProfiles;
-
-    if (!hasRouter && _tabIndex != 0) {
-      _tabIndex = 0;
-    }
+    final isAr = widget.state.isArabic;
 
     final screens = [
-      DashboardScreen(
+      HomeDevicesScreen(
         state: widget.state,
-        onNavigate: _navigate,
-        onAddRouter: () => showRouterEditorSheet(context, widget.state),
+        availableUpdate: _availableUpdate,
+        updateProgress: _updateProgress,
+        onInstallUpdate: _installUpdate,
       ),
-      DevicesScreen(state: widget.state),
       WifiScreen(state: widget.state),
-      LineHealthScreen(state: widget.state),
-      RoutersScreen(state: widget.state),
+      RouterSettingsScreen(
+        state: widget.state,
+        availableUpdate: _availableUpdate,
+        isCheckingUpdate: _checkingUpdate,
+        updateProgress: _updateProgress,
+        onCheckUpdate: () => _checkForUpdate(silent: false),
+        onInstallUpdate: _installUpdate,
+      ),
     ];
 
     final titles = [
-      s.appName,
-      s.navDevices,
-      s.wifiSettings,
-      s.lineHealth,
-      s.myRouters,
+      isAr ? 'الأجهزة' : 'Devices',
+      isAr ? 'الواي فاي' : 'Wi-Fi',
+      isAr ? 'الراوتر' : 'Router',
     ];
 
     return Scaffold(
       appBar: AppBar(
         title: Text(titles[_tabIndex]),
-        actions: [
-          TextButton(
-            onPressed: widget.state.toggleLanguage,
-            child: Text(
-              widget.state.isArabic ? 'EN' : 'عربي',
-              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.primary),
-            ),
-          ),
-          const SizedBox(width: 8),
-        ],
       ),
       body: widget.state.isLoading
           ? const Center(child: CircularProgressIndicator())
           : IndexedStack(index: _tabIndex, children: screens),
-      bottomNavigationBar: hasRouter
-          ? NavigationBar(
-              selectedIndex: _tabIndex,
-              onDestinationSelected: _navigate,
-              destinations: [
-                NavigationDestination(icon: const Icon(Icons.home_outlined), selectedIcon: const Icon(Icons.home_rounded), label: s.navDashboard),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: widget.state.unknownDevices.isNotEmpty,
-                    label: Text('${widget.state.unknownDevices.length}'),
-                    child: const Icon(Icons.devices_outlined),
-                  ),
-                  selectedIcon: const Icon(Icons.devices_rounded),
-                  label: s.navDevices,
-                ),
-                NavigationDestination(icon: const Icon(Icons.wifi_rounded), label: s.navWifi),
-                NavigationDestination(icon: const Icon(Icons.monitor_heart_outlined), selectedIcon: const Icon(Icons.monitor_heart_rounded), label: s.navHealth),
-                NavigationDestination(icon: const Icon(Icons.router_outlined), selectedIcon: const Icon(Icons.router_rounded), label: s.navRouters),
-              ],
-            )
-          : null,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tabIndex,
+        onDestinationSelected: (i) => setState(() => _tabIndex = i),
+        destinations: [
+          NavigationDestination(
+            icon: const Icon(Icons.devices_outlined),
+            selectedIcon: const Icon(Icons.devices_rounded),
+            label: isAr ? 'الأجهزة' : 'Devices',
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.wifi_rounded),
+            label: isAr ? 'الواي فاي' : 'Wi-Fi',
+          ),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: _availableUpdate != null,
+              child: const Icon(Icons.router_outlined),
+            ),
+            selectedIcon: Badge(
+              isLabelVisible: _availableUpdate != null,
+              child: const Icon(Icons.router_rounded),
+            ),
+            label: isAr ? 'الراوتر' : 'Router',
+          ),
+        ],
+      ),
     );
   }
 }

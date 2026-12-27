@@ -3,6 +3,8 @@ import 'package:netmaster_router/models/router_models.dart';
 import 'package:netmaster_router/services/app_state.dart';
 import 'package:netmaster_router/services/oui_lookup.dart';
 import 'package:netmaster_router/services/router_driver.dart';
+import 'package:netmaster_router/services/router_qr_parser.dart';
+import 'package:netmaster_router/services/update_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -42,7 +44,7 @@ void main() {
       name: 'Test',
       countryCode: 'SA',
       ispName: 'STC',
-      gatewayIp: '192.0.2.1', // RFC 5737 TEST-NET-1 (unreachable)
+      gatewayIp: '192.0.2.1',
       username: 'telecomadmin',
       password: 'wrong',
       type: RouterType.huaweiEg8145v5Ftth,
@@ -60,6 +62,26 @@ void main() {
     expect(wifi.loadedFromRouter, isFalse);
     expect(wifi.ssid24, isNull);
     expect(wifi.password24, isNull);
+  });
+
+  test('RouterQrParser parses Huawei EG8145V5 and STC Wi-Fi QR stickers', () {
+    final huawei = RouterQrParser.parse('Model:EG8145V5;IP:192.168.100.1;User:telecomadmin;Pass:admintelecom');
+    expect(huawei.detectedType, RouterType.huaweiEg8145v5Ftth);
+    expect(huawei.gatewayIp, '192.168.100.1');
+    expect(huawei.username, 'telecomadmin');
+    expect(huawei.password, 'admintelecom');
+
+    final stcWifi = RouterQrParser.parse('WIFI:T:WPA;S:STC_Fiber_4921;P:MyWifiPass99;;');
+    expect(stcWifi.detectedType, RouterType.dzsZnidFtth);
+    expect(stcWifi.ssid, 'STC_Fiber_4921');
+    expect(stcWifi.password, 'MyWifiPass99');
+  });
+
+  test('AppUpdateService semantic version comparison works', () {
+    expect(AppUpdateService.isNewerVersion('1.0.3', '1.0.2'), isTrue);
+    expect(AppUpdateService.isNewerVersion('1.1.0', '1.0.9'), isTrue);
+    expect(AppUpdateService.isNewerVersion('1.0.2', '1.0.2'), isFalse);
+    expect(AppUpdateService.isNewerVersion('1.0.1', '1.0.2'), isFalse);
   });
 
   test('OUI vendor lookup and category inference works for common devices', () {
