@@ -34,7 +34,19 @@ jobs:
       - name: Run unit tests
         run: flutter test
 
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/netbig-release.p12"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/netbig-release.p12" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: netbig
         run: flutter build apk --release
 
       - name: Prepare APK filename
