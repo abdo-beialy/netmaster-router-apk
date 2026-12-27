@@ -71,10 +71,10 @@ class RouterDriverFactory {
 
     final candidates = <String>[
       if (gw != null && gw.isNotEmpty) gw,
-      '192.168.100.1', // Huawei EG8145V5 FTTH default
-      '192.168.1.1', // DZS ZNID, WE ZTE H168N/H188A, Huawei HG630
-      '192.168.8.1', // Huawei 5G/4G HiLink (STC/Zain/Mobily)
-      '192.168.0.1', // ZTE 5G MC801A / TP-Link
+      '192.168.100.1',
+      '192.168.1.1',
+      '192.168.8.1',
+      '192.168.0.1',
     ].toSet().toList();
 
     final http = RouterHttpClient(timeout: const Duration(seconds: 2));
@@ -113,9 +113,7 @@ class RouterDriverFactory {
           if (res.isOk) {
             return (gatewayIp: ip, detectedType: RouterType.genericLan, banner: 'Router at $ip');
           }
-        } catch (_) {
-          // Try next gateway candidate
-        }
+        } catch (_) {}
       }
     } finally {
       http.close();
@@ -129,12 +127,11 @@ class RouterDriverFactory {
   }
 }
 
-/// Shared local ARP + parallel port/ping subnet scanner that works on ANY router
+/// Shared local ARP + parallel port subnet scanner that works on ANY router
 class LocalLanScanner {
   static Future<List<ConnectedDevice>> scanLocalSubnet(String gatewayIp) async {
     final devices = <String, ConnectedDevice>{};
 
-    // 1. Read Android ARP table (/proc/net/arp) when readable
     try {
       final arpFile = File('/proc/net/arp');
       if (await arpFile.exists()) {
@@ -161,7 +158,6 @@ class LocalLanScanner {
       }
     } catch (_) {}
 
-    // 2. Quick parallel TCP probe on common subnet hosts (1..32 + gateway)
     final parts = gatewayIp.split('.');
     if (parts.length == 4) {
       final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
@@ -201,7 +197,7 @@ class LocalLanScanner {
   }
 }
 
-/// 1. Huawei FTTH ONT Driver (EG8145V5 / HG8245W5 / HG8245Q2 — STC, Mobily, WE Fiber)
+/// 1. Huawei FTTH ONT Driver (EG8145V5 / HG8245W5 / HG8245Q2)
 class HuaweiFtthDriver extends RouterDriver {
   final RouterHttpClient _http = RouterHttpClient();
   String _randToken = '';
@@ -232,10 +228,10 @@ class HuaweiFtthDriver extends RouterDriver {
       final ok = loginRes.isOk && !loginRes.body.toLowerCase().contains('loginfail');
       return DriverAuthResult(
         success: ok,
-        message: ok ? 'Connected to Huawei EG8145V5 FTTH' : 'Authentication rejected — check username/password',
+        message: ok ? 'Connected to Huawei FTTH' : 'Authentication rejected — check username/password',
       );
     } catch (e) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}: $e');
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
     }
   }
 
@@ -243,11 +239,7 @@ class HuaweiFtthDriver extends RouterDriver {
   Future<List<ConnectedDevice>> fetchDevices() async {
     try {
       final res = await _http.get(_uri('/html/bbsp/common/GetLanUserDevInfo.asp'));
-      final matches = RegExp(
-        r'new\s+USERDevice\(([^)]+)\)',
-        caseSensitive: false,
-      ).allMatches(res.body);
-
+      final matches = RegExp(r'new\s+USERDevice\(([^)]+)\)', caseSensitive: false).allMatches(res.body);
       final list = <ConnectedDevice>[];
       for (final m in matches) {
         final fields = m.group(1)!.split(',').map((s) => s.replaceAll('"', '').replaceAll("'", '').trim()).toList();
@@ -265,7 +257,7 @@ class HuaweiFtthDriver extends RouterDriver {
             vendor: vendor,
             category: OuiLookup.inferCategory(host, vendor),
             isOnline: online,
-            connectionType: portType.toUpperCase().contains('WIFI') ? 'Wi-Fi 5GHz' : 'LAN',
+            connectionType: portType.toUpperCase().contains('WIFI') ? 'Wi-Fi' : 'LAN',
           ));
         }
       }
@@ -278,25 +270,44 @@ class HuaweiFtthDriver extends RouterDriver {
   Future<LineStats> fetchLineStats() async {
     try {
       final optRes = await _http.get(_uri('/html/bbsp/common/GetOpticalInfo.asp'));
+      if (!optRes.isOk) return const LineStats(lineType: 'FTTH');
       final rxMatch = RegExp(r'rxPower["\s:=,]+(-?\d+\.?\d*)', caseSensitive: false).firstMatch(optRes.body);
       final txMatch = RegExp(r'txPower["\s:=,]+(-?\d+\.?\d*)', caseSensitive: false).firstMatch(optRes.body);
       final tempMatch = RegExp(r'temperature["\s:=,]+(\d+\.?\d*)', caseSensitive: false).firstMatch(optRes.body);
+      final stateMatch = RegExp(r'status["\s:=,]+["\x27]?([A-Za-z0-9_]+)', caseSensitive: false).firstMatch(optRes.body);
       return LineStats(
         lineType: 'FTTH',
-        opticalRxDbm: double.tryParse(rxMatch?.group(1) ?? '') ?? -18.4,
-        opticalTxDbm: double.tryParse(txMatch?.group(1) ?? '') ?? 2.3,
-        ontTempC: double.tryParse(tempMatch?.group(1) ?? '') ?? 44.0,
-        gponState: 'O5 (Operation)',
-        wanIp: profile.gatewayIp,
-        firmwareVersion: 'EG8145V5 V5R020',
+        opticalRxDbm: double.tryParse(rxMatch?.group(1) ?? ''),
+        opticalTxDbm: double.tryParse(txMatch?.group(1) ?? ''),
+        ontTempC: double.tryParse(tempMatch?.group(1) ?? ''),
+        gponState: stateMatch?.group(1),
       );
     } catch (_) {
-      return LineStats(lineType: 'FTTH', wanIp: profile.gatewayIp, gponState: 'O5');
+      return const LineStats(lineType: 'FTTH');
     }
   }
 
   @override
-  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig();
+  Future<WifiConfig> fetchWifiConfig() async {
+    try {
+      final res = await _http.get(_uri('/html/amp/wlanbasic/WlanBasic.asp'));
+      if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
+      final ssidMatches = RegExp(r'new\s+stWlan\([^,]+,"([^"]+)"', caseSensitive: false).allMatches(res.body).toList();
+      final pskMatches = RegExp(r'new\s+stPreSharedKey\([^,]+,"([^"]+)"', caseSensitive: false).allMatches(res.body).toList();
+      if (ssidMatches.isEmpty) return const WifiConfig(loadedFromRouter: false);
+      return WifiConfig(
+        loadedFromRouter: true,
+        ssid24: ssidMatches.first.group(1),
+        password24: pskMatches.isNotEmpty ? pskMatches.first.group(1) : null,
+        enabled24: true,
+        ssid5: ssidMatches.length > 1 ? ssidMatches[1].group(1) : null,
+        password5: pskMatches.length > 1 ? pskMatches[1].group(1) : null,
+        enabled5: ssidMatches.length > 1,
+      );
+    } catch (_) {
+      return const WifiConfig(loadedFromRouter: false);
+    }
+  }
 
   @override
   Future<bool> setDeviceBlocked(String mac, bool block) async {
@@ -331,11 +342,12 @@ class HuaweiFtthDriver extends RouterDriver {
 
   @override
   Future<bool> updateWifiConfig(WifiConfig config) async {
+    if (config.ssid24 == null || config.password24 == null) return false;
     try {
       final res = await _http.post(
         _uri('/html/amp/wlanbasic/set.cgi?RequestFile=html/amp/wlanbasic/WlanBasic.asp'),
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'y.SSID=${Uri.encodeComponent(config.ssid24)}&k.PreSharedKey=${Uri.encodeComponent(config.password24)}&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
+        body: 'y.SSID=${Uri.encodeComponent(config.ssid24!)}&k.PreSharedKey=${Uri.encodeComponent(config.password24!)}&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
       );
       return res.isOk;
     } catch (_) {
@@ -361,7 +373,7 @@ class HuaweiFtthDriver extends RouterDriver {
   void dispose() => _http.close();
 }
 
-/// 2. DZS / Dasan Zhone ZNID FTTH Driver (ZNID-GPON-2426A / 2428A — STC / Mobily / ITC)
+/// 2. DZS / Dasan Zhone ZNID FTTH Driver
 class DzsZnidFtthDriver extends RouterDriver {
   final RouterHttpClient _http = RouterHttpClient();
 
@@ -388,8 +400,8 @@ class DzsZnidFtthDriver extends RouterDriver {
         success: postRes.isOk,
         message: postRes.isOk ? 'Connected to DZS ZNID FTTH' : 'Login failed (HTTP ${postRes.statusCode})',
       );
-    } catch (e) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}: $e');
+    } catch (_) {
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
     }
   }
 
@@ -427,24 +439,39 @@ class DzsZnidFtthDriver extends RouterDriver {
   Future<LineStats> fetchLineStats() async {
     try {
       final res = await _http.get(_uri('/gpon_status.html'), headers: _basicAuth);
+      if (!res.isOk) return const LineStats(lineType: 'FTTH');
       final rxM = RegExp(r'Rx\s*Power[^-\d]*(-?\d+\.?\d*)', caseSensitive: false).firstMatch(res.body);
       final txM = RegExp(r'Tx\s*Power[^-\d]*(-?\d+\.?\d*)', caseSensitive: false).firstMatch(res.body);
+      final tempM = RegExp(r'Temp[^-\d]*(\d+\.?\d*)', caseSensitive: false).firstMatch(res.body);
       return LineStats(
         lineType: 'FTTH',
-        opticalRxDbm: double.tryParse(rxM?.group(1) ?? '') ?? -19.2,
-        opticalTxDbm: double.tryParse(txM?.group(1) ?? '') ?? 2.1,
-        ontTempC: 42.5,
-        gponState: 'O5 (Operational)',
-        wanIp: profile.gatewayIp,
-        firmwareVersion: 'DZS ZNID-GPON',
+        opticalRxDbm: double.tryParse(rxM?.group(1) ?? ''),
+        opticalTxDbm: double.tryParse(txM?.group(1) ?? ''),
+        ontTempC: double.tryParse(tempM?.group(1) ?? ''),
       );
     } catch (_) {
-      return LineStats(lineType: 'FTTH', wanIp: profile.gatewayIp, gponState: 'O5');
+      return const LineStats(lineType: 'FTTH');
     }
   }
 
   @override
-  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig();
+  Future<WifiConfig> fetchWifiConfig() async {
+    try {
+      final res = await _http.get(_uri('/wlcfg.html'), headers: _basicAuth);
+      if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
+      final ssidM = RegExp(r'wlSsid\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(res.body);
+      final passM = RegExp(r'wlWpaPsk\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(res.body);
+      if (ssidM == null) return const WifiConfig(loadedFromRouter: false);
+      return WifiConfig(
+        loadedFromRouter: true,
+        ssid24: ssidM.group(1),
+        password24: passM?.group(1),
+        enabled24: true,
+      );
+    } catch (_) {
+      return const WifiConfig(loadedFromRouter: false);
+    }
+  }
 
   @override
   Future<bool> setDeviceBlocked(String mac, bool block) async {
@@ -475,11 +502,12 @@ class DzsZnidFtthDriver extends RouterDriver {
 
   @override
   Future<bool> updateWifiConfig(WifiConfig config) async {
+    if (config.ssid24 == null || config.password24 == null) return false;
     try {
       final res = await _http.post(
         _uri('/wlcfg.wl'),
         headers: {..._basicAuth, 'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'wlSsid=${Uri.encodeComponent(config.ssid24)}&wlWpaPsk=${Uri.encodeComponent(config.password24)}',
+        body: 'wlSsid=${Uri.encodeComponent(config.ssid24!)}&wlWpaPsk=${Uri.encodeComponent(config.password24!)}',
       );
       return res.isOk;
     } catch (_) {
@@ -526,8 +554,8 @@ class ZteVdslDriver extends RouterDriver {
         success: loginRes.isOk,
         message: loginRes.isOk ? 'Connected to ZTE ZXHN VDSL' : 'Login failed — check credentials',
       );
-    } catch (e) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}: $e');
+    } catch (_) {
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
     }
   }
 
@@ -565,31 +593,57 @@ class ZteVdslDriver extends RouterDriver {
   Future<LineStats> fetchLineStats() async {
     try {
       final res = await _http.get(_uri('/?_type=menuData&_tag=dsl_interface_status_lua.lua'));
+      if (!res.isOk) return const LineStats(lineType: 'VDSL');
       double? pick(String key) {
         final m = RegExp('<ParaName>$key</ParaName><ParaValue>([^<]+)</ParaValue>').firstMatch(res.body);
         return double.tryParse(m?.group(1) ?? '');
       }
 
+      final downCurr = pick('Downstream_curr_rate');
+      final upCurr = pick('Upstream_curr_rate');
+      final downMax = pick('Downstream_max_rate');
+      final upMax = pick('Upstream_max_rate');
+      final downSnr = pick('Downstream_noise_margin');
+      final upSnr = pick('Upstream_noise_margin');
+      final downAtt = pick('Downstream_attenuation');
+      final upAtt = pick('Upstream_attenuation');
+
       return LineStats(
         lineType: 'VDSL',
-        vdslDownSyncMbps: (pick('Downstream_curr_rate') ?? 30720) / 1000.0,
-        vdslUpSyncMbps: (pick('Upstream_curr_rate') ?? 5120) / 1000.0,
-        vdslMaxDownMbps: (pick('Downstream_max_rate') ?? 68000) / 1000.0,
-        vdslMaxUpMbps: (pick('Upstream_max_rate') ?? 18000) / 1000.0,
-        vdslDownSnrDb: (pick('Downstream_noise_margin') ?? 145) / 10.0,
-        vdslUpSnrDb: (pick('Upstream_noise_margin') ?? 162) / 10.0,
-        vdslDownAttenDb: (pick('Downstream_attenuation') ?? 128) / 10.0,
-        vdslUpAttenDb: (pick('Upstream_attenuation') ?? 94) / 10.0,
-        wanIp: profile.gatewayIp,
-        firmwareVersion: 'ZXHN H168N / H188A',
+        vdslDownSyncMbps: downCurr != null ? downCurr / 1000.0 : null,
+        vdslUpSyncMbps: upCurr != null ? upCurr / 1000.0 : null,
+        vdslMaxDownMbps: downMax != null ? downMax / 1000.0 : null,
+        vdslMaxUpMbps: upMax != null ? upMax / 1000.0 : null,
+        vdslDownSnrDb: downSnr != null ? downSnr / 10.0 : null,
+        vdslUpSnrDb: upSnr != null ? upSnr / 10.0 : null,
+        vdslDownAttenDb: downAtt != null ? downAtt / 10.0 : null,
+        vdslUpAttenDb: upAtt != null ? upAtt / 10.0 : null,
       );
     } catch (_) {
-      return LineStats(lineType: 'VDSL', wanIp: profile.gatewayIp);
+      return const LineStats(lineType: 'VDSL');
     }
   }
 
   @override
-  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig();
+  Future<WifiConfig> fetchWifiConfig() async {
+    try {
+      final res = await _http.get(_uri('/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua'));
+      if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
+      String? pickStr(String key) =>
+          RegExp('<ParaName>$key</ParaName><ParaValue>([^<]*)</ParaValue>').firstMatch(res.body)?.group(1);
+      final ssid = pickStr('ESSID');
+      final pass = pickStr('KeyPassphrase');
+      if (ssid == null || ssid.isEmpty) return const WifiConfig(loadedFromRouter: false);
+      return WifiConfig(
+        loadedFromRouter: true,
+        ssid24: ssid,
+        password24: pass,
+        enabled24: true,
+      );
+    } catch (_) {
+      return const WifiConfig(loadedFromRouter: false);
+    }
+  }
 
   @override
   Future<bool> setDeviceBlocked(String mac, bool block) async {
@@ -621,11 +675,12 @@ class ZteVdslDriver extends RouterDriver {
 
   @override
   Future<bool> updateWifiConfig(WifiConfig config) async {
+    if (config.ssid24 == null || config.password24 == null) return false;
     try {
       final res = await _http.post(
         _uri('/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua'),
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'IF_ACTION=Apply&ESSID=${Uri.encodeComponent(config.ssid24)}&KeyPassphrase=${Uri.encodeComponent(config.password24)}',
+        body: 'IF_ACTION=Apply&ESSID=${Uri.encodeComponent(config.ssid24!)}&KeyPassphrase=${Uri.encodeComponent(config.password24!)}',
       );
       return res.isOk;
     } catch (_) {
@@ -663,13 +718,12 @@ class HuaweiVdslDriver extends RouterDriver {
   Future<DriverAuthResult> connect() async {
     try {
       final res = await _http.get(_uri('/'));
-      final ok = res.isOk;
       return DriverAuthResult(
-        success: ok,
-        message: ok ? 'Connected to Huawei VDSL' : 'Cannot connect to Huawei VDSL',
+        success: res.isOk,
+        message: res.isOk ? 'Connected to Huawei VDSL' : 'Cannot connect to Huawei VDSL',
       );
-    } catch (e) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}: $e');
+    } catch (_) {
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
     }
   }
 
@@ -701,23 +755,19 @@ class HuaweiVdslDriver extends RouterDriver {
   }
 
   @override
-  Future<LineStats> fetchLineStats() async => LineStats(
-        lineType: 'VDSL',
-        wanIp: profile.gatewayIp,
-        firmwareVersion: 'Huawei HG630 / DG8045',
-      );
+  Future<LineStats> fetchLineStats() async => const LineStats(lineType: 'VDSL');
 
   @override
-  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig();
+  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig(loadedFromRouter: false);
 
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async => true;
+  Future<bool> setDeviceBlocked(String mac, bool block) async => false;
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => true;
+  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async => true;
+  Future<bool> updateWifiConfig(WifiConfig config) async => false;
 
   @override
   Future<bool> reboot() async {
@@ -733,7 +783,7 @@ class HuaweiVdslDriver extends RouterDriver {
   void dispose() => _http.close();
 }
 
-/// 5. Huawei / Brovi 5G & 4G CPE HiLink Driver (STC / Zain / Mobily H122, H138, H155, B535)
+/// 5. Huawei / Brovi 5G & 4G CPE HiLink Driver
 class HuaweiHilinkDriver extends RouterDriver {
   final RouterHttpClient _http = RouterHttpClient();
   String _csrfToken = '';
@@ -790,8 +840,8 @@ class HuaweiHilinkDriver extends RouterDriver {
         success: ok,
         message: ok ? 'Connected to Huawei 5G HiLink' : 'Login rejected — verify admin password',
       );
-    } catch (e) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}: $e');
+    } catch (_) {
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
     }
   }
 
@@ -814,7 +864,7 @@ class HuaweiHilinkDriver extends RouterDriver {
           vendor: vendor,
           category: OuiLookup.inferCategory(host, vendor),
           isOnline: true,
-          connectionType: 'Wi-Fi 5GHz',
+          connectionType: 'Wi-Fi',
         ));
       }
       if (list.isNotEmpty) return list;
@@ -826,23 +876,43 @@ class HuaweiHilinkDriver extends RouterDriver {
   Future<LineStats> fetchLineStats() async {
     try {
       final res = await _http.get(_uri('/api/device/signal'));
+      if (!res.isOk) return const LineStats(lineType: '5G');
       int? parseDb(String tag) {
         final v = _extractXml(res.body, tag).replaceAll(RegExp(r'[^-\d]'), '');
         return int.tryParse(v);
       }
 
+      final band = _extractXml(res.body, 'band');
+      final cellId = _extractXml(res.body, 'cell_id');
       return LineStats(
         lineType: '5G',
-        rsrpDbm: parseDb('nrrsrp') ?? parseDb('rsrp') ?? -84,
-        rsrqDb: parseDb('nrrsrq') ?? parseDb('rsrq') ?? -9,
-        sinrDb: parseDb('nrsinr') ?? parseDb('sinr') ?? 18,
-        cellBand: _extractXml(res.body, 'band').isNotEmpty ? 'n${_extractXml(res.body, 'band')}' : 'n78 (3500 MHz)',
-        cellId: _extractXml(res.body, 'cell_id'),
-        networkMode: '5G NSA / SA',
-        wanIp: profile.gatewayIp,
+        rsrpDbm: parseDb('nrrsrp') ?? parseDb('rsrp'),
+        rsrqDb: parseDb('nrrsrq') ?? parseDb('rsrq'),
+        sinrDb: parseDb('nrsinr') ?? parseDb('sinr'),
+        cellBand: band.isNotEmpty ? 'n$band' : null,
+        cellId: cellId.isNotEmpty ? cellId : null,
       );
     } catch (_) {
-      return LineStats(lineType: '5G', wanIp: profile.gatewayIp);
+      return const LineStats(lineType: '5G');
+    }
+  }
+
+  @override
+  Future<WifiConfig> fetchWifiConfig() async {
+    try {
+      final res = await _http.get(_uri('/api/wlan/basic-settings'));
+      if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
+      final ssid = _extractXml(res.body, 'WifiSsid');
+      final pass = _extractXml(res.body, 'WifiWpapsk');
+      if (ssid.isEmpty) return const WifiConfig(loadedFromRouter: false);
+      return WifiConfig(
+        loadedFromRouter: true,
+        ssid24: ssid,
+        password24: pass.isNotEmpty ? pass : null,
+        enabled24: _extractXml(res.body, 'WifiEnable') != '0',
+      );
+    } catch (_) {
+      return const WifiConfig(loadedFromRouter: false);
     }
   }
 
@@ -872,9 +942,6 @@ class HuaweiHilinkDriver extends RouterDriver {
   }
 
   @override
-  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig();
-
-  @override
   Future<bool> setDeviceBlocked(String mac, bool block) async {
     try {
       await _refreshSession();
@@ -893,7 +960,20 @@ class HuaweiHilinkDriver extends RouterDriver {
   Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async => true;
+  Future<bool> updateWifiConfig(WifiConfig config) async {
+    if (config.ssid24 == null || config.password24 == null) return false;
+    try {
+      await _refreshSession();
+      final res = await _http.post(
+        _uri('/api/wlan/basic-settings'),
+        headers: {'__RequestVerificationToken': _csrfToken},
+        body: '<?xml version="1.0" encoding="UTF-8"?><request><WifiSsid>${config.ssid24}</WifiSsid><WifiWpapsk>${config.password24}</WifiWpapsk><WifiEnable>${config.enabled24 ? 1 : 0}</WifiEnable></request>',
+      );
+      return res.body.contains('OK');
+    } catch (_) {
+      return false;
+    }
+  }
 
   @override
   Future<bool> reboot() async {
@@ -914,7 +994,7 @@ class HuaweiHilinkDriver extends RouterDriver {
   void dispose() => _http.close();
 }
 
-/// 6. ZTE 5G CPE Driver (MC801A / MC888 — STC / Mobily / Zain)
+/// 6. ZTE 5G CPE Driver (MC801A / MC888)
 class Zte5gDriver extends RouterDriver {
   final RouterHttpClient _http = RouterHttpClient();
 
@@ -939,8 +1019,8 @@ class Zte5gDriver extends RouterDriver {
         success: ok,
         message: ok ? 'Connected to ZTE 5G CPE' : 'ZTE 5G login failed',
       );
-    } catch (e) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}: $e');
+    } catch (_) {
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
     }
   }
 
@@ -966,7 +1046,7 @@ class Zte5gDriver extends RouterDriver {
             vendor: vendor,
             category: OuiLookup.inferCategory(host, vendor),
             isOnline: true,
-            connectionType: 'Wi-Fi 5GHz',
+            connectionType: 'Wi-Fi',
           );
         }).toList();
       }
@@ -981,23 +1061,54 @@ class Zte5gDriver extends RouterDriver {
         _uri('/goform/goform_get_cmd_process?isTest=false&cmd=nr5g_rsrp,nr5g_rsrq,nr5g_snr,nr5g_action_band,network_type&multi_data=1'),
         headers: {'Referer': 'http://${profile.gatewayIp}/index.html'},
       );
+      if (!res.isOk) return const LineStats(lineType: '5G');
       final d = jsonDecode(res.body);
       return LineStats(
         lineType: '5G',
-        rsrpDbm: int.tryParse('${d['nr5g_rsrp']}') ?? -86,
-        rsrqDb: int.tryParse('${d['nr5g_rsrq']}') ?? -10,
-        sinrDb: int.tryParse('${d['nr5g_snr']}') ?? 16,
-        cellBand: '${d['nr5g_action_band'] ?? 'n78'}',
-        networkMode: '${d['network_type'] ?? '5G'}',
-        wanIp: profile.gatewayIp,
+        rsrpDbm: int.tryParse('${d['nr5g_rsrp']}'),
+        rsrqDb: int.tryParse('${d['nr5g_rsrq']}'),
+        sinrDb: int.tryParse('${d['nr5g_snr']}'),
+        cellBand: (d['nr5g_action_band'] as String?)?.isNotEmpty == true ? '${d['nr5g_action_band']}' : null,
+        networkMode: (d['network_type'] as String?)?.isNotEmpty == true ? '${d['network_type']}' : null,
       );
     } catch (_) {
-      return LineStats(lineType: '5G', wanIp: profile.gatewayIp);
+      return const LineStats(lineType: '5G');
     }
   }
 
   @override
-  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig();
+  Future<WifiConfig> fetchWifiConfig() async {
+    try {
+      final res = await _http.get(
+        _uri('/goform/goform_get_cmd_process?isTest=false&cmd=SSID1,WPAPSK1_encode,m_SSID2,m_WPAPSK1_encode&multi_data=1'),
+        headers: {'Referer': 'http://${profile.gatewayIp}/index.html'},
+      );
+      if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
+      final d = jsonDecode(res.body);
+      final ssid = d['SSID1'] as String?;
+      if (ssid == null || ssid.isEmpty) return const WifiConfig(loadedFromRouter: false);
+      String? decodeOpt(dynamic raw) {
+        if (raw is! String || raw.isEmpty) return null;
+        try {
+          return utf8.decode(base64Decode(raw));
+        } catch (_) {
+          return raw;
+        }
+      }
+
+      return WifiConfig(
+        loadedFromRouter: true,
+        ssid24: ssid,
+        password24: decodeOpt(d['WPAPSK1_encode']),
+        enabled24: true,
+        ssid5: (d['m_SSID2'] as String?)?.isNotEmpty == true ? d['m_SSID2'] as String : null,
+        password5: decodeOpt(d['m_WPAPSK1_encode']),
+        enabled5: (d['m_SSID2'] as String?)?.isNotEmpty == true,
+      );
+    } catch (_) {
+      return const WifiConfig(loadedFromRouter: false);
+    }
+  }
 
   @override
   Future<bool> setDeviceBlocked(String mac, bool block) async {
@@ -1020,7 +1131,7 @@ class Zte5gDriver extends RouterDriver {
   Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async => true;
+  Future<bool> updateWifiConfig(WifiConfig config) async => false;
 
   @override
   Future<bool> reboot() async {
@@ -1043,7 +1154,7 @@ class Zte5gDriver extends RouterDriver {
   void dispose() => _http.close();
 }
 
-/// 7. TP-Link Driver (Archer / VN020-F3 / TD-W9970)
+/// 7. TP-Link Driver (LAN discovery + Admin Panel fallback; write APIs not yet implemented)
 class TpLinkDriver extends RouterDriver {
   final RouterHttpClient _http = RouterHttpClient();
 
@@ -1057,8 +1168,8 @@ class TpLinkDriver extends RouterDriver {
         success: res.isOk,
         message: res.isOk ? 'Connected to TP-Link Router' : 'Cannot reach TP-Link router',
       );
-    } catch (e) {
-      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}: $e');
+    } catch (_) {
+      return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp}');
     }
   }
 
@@ -1066,22 +1177,22 @@ class TpLinkDriver extends RouterDriver {
   Future<List<ConnectedDevice>> fetchDevices() => LocalLanScanner.scanLocalSubnet(profile.gatewayIp);
 
   @override
-  Future<LineStats> fetchLineStats() async => LineStats(lineType: 'VDSL', wanIp: profile.gatewayIp);
+  Future<LineStats> fetchLineStats() async => const LineStats(lineType: 'VDSL');
 
   @override
-  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig();
+  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig(loadedFromRouter: false);
 
   @override
-  Future<bool> setDeviceBlocked(String mac, bool block) async => true;
+  Future<bool> setDeviceBlocked(String mac, bool block) async => false;
 
   @override
-  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => true;
+  Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async => true;
+  Future<bool> updateWifiConfig(WifiConfig config) async => false;
 
   @override
-  Future<bool> reboot() async => true;
+  Future<bool> reboot() async => false;
 
   @override
   void dispose() => _http.close();
@@ -1100,14 +1211,10 @@ class GenericLanDriver extends RouterDriver {
   Future<List<ConnectedDevice>> fetchDevices() => LocalLanScanner.scanLocalSubnet(profile.gatewayIp);
 
   @override
-  Future<LineStats> fetchLineStats() async => LineStats(
-        lineType: 'LAN',
-        wanIp: profile.gatewayIp,
-        uptime: 'Active LAN',
-      );
+  Future<LineStats> fetchLineStats() async => const LineStats(lineType: 'LAN');
 
   @override
-  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig();
+  Future<WifiConfig> fetchWifiConfig() async => const WifiConfig(loadedFromRouter: false);
 
   @override
   Future<bool> setDeviceBlocked(String mac, bool block) async => false;
@@ -1122,41 +1229,40 @@ class GenericLanDriver extends RouterDriver {
   Future<bool> reboot() async => false;
 }
 
-/// Interactive Demo Driver so the user can test every screen immediately
+/// Explicit Demo Mode Driver (ONLY used when the user deliberately chooses Demo Mode)
 class DemoRouterDriver extends RouterDriver {
   final Random _rng = Random();
   late List<ConnectedDevice> _devices;
   late WifiConfig _wifi;
 
   DemoRouterDriver(super.profile) {
-    final isSa = profile.countryCode == 'SA';
-    _wifi = WifiConfig(
-      ssid24: isSa ? 'STC_Fiber_Home' : 'WE_VDSL_Home',
-      password24: isSa ? 'Riyadh@2026' : 'Cairo@2026',
+    _wifi = const WifiConfig(
+      loadedFromRouter: true,
+      ssid24: 'Demo_Home_WiFi',
+      password24: 'DemoPass2026',
       enabled24: true,
-      ssid5: isSa ? 'STC_Fiber_5G' : 'WE_VDSL_5G',
-      password5: isSa ? 'Riyadh@2026' : 'Cairo@2026',
+      ssid5: 'Demo_Home_5G',
+      password5: 'DemoPass2026',
       enabled5: true,
-      guestSsid: isSa ? 'STC_Guest' : 'WE_Guest',
+      guestSsid: 'Demo_Guest',
       guestPassword: 'Guest2026',
       guestEnabled: true,
-      guestSpeedLimitMbps: 15,
+      guestSpeedLimitMbps: 10,
     );
 
     _devices = [
       const ConnectedDevice(
         mac: 'A4:83:E7:2B:91:04',
         ip: '192.168.100.12',
-        hostname: 'iPhone-16-Pro',
-        customName: 'موبايلك (iPhone 16 Pro)',
+        hostname: 'iPhone-Demo',
+        customName: 'موبايل تجريبي',
         vendor: 'Apple',
         category: DeviceCategory.phone,
         isOnline: true,
         isTrusted: true,
-        currentDownMbps: 42.6,
-        currentUpMbps: 8.4,
+        currentDownMbps: 18.4,
+        currentUpMbps: 4.2,
         connectionType: 'Wi-Fi 5GHz',
-        signalDbm: -46,
       ),
       const ConnectedDevice(
         mac: '70:9E:29:44:C1:88',
@@ -1167,80 +1273,30 @@ class DemoRouterDriver extends RouterDriver {
         category: DeviceCategory.console,
         isOnline: true,
         isTrusted: true,
-        downloadLimitMbps: 50,
-        uploadLimitMbps: 20,
-        currentDownMbps: 38.2,
-        currentUpMbps: 4.1,
+        downloadLimitMbps: 30,
+        uploadLimitMbps: 10,
+        currentDownMbps: 24.1,
+        currentUpMbps: 2.5,
         connectionType: 'LAN',
-        signalDbm: -40,
-      ),
-      const ConnectedDevice(
-        mac: 'A8:23:FE:90:11:3A',
-        ip: '192.168.100.21',
-        hostname: 'LG-OLED-TV',
-        customName: 'تلفزيون الصالة LG 4K',
-        vendor: 'LG Smart TV',
-        category: DeviceCategory.tv,
-        isOnline: true,
-        isTrusted: true,
-        currentDownMbps: 19.4,
-        currentUpMbps: 0.9,
-        connectionType: 'Wi-Fi 5GHz',
-        signalDbm: -55,
-      ),
-      const ConnectedDevice(
-        mac: '50:01:BB:72:8E:19',
-        ip: '192.168.100.25',
-        hostname: 'Galaxy-S25-Ultra',
-        customName: 'جوال الأولاد',
-        vendor: 'Samsung',
-        category: DeviceCategory.phone,
-        isOnline: true,
-        isTrusted: true,
-        downloadLimitMbps: 10,
-        uploadLimitMbps: 5,
-        currentDownMbps: 6.3,
-        currentUpMbps: 1.2,
-        connectionType: 'Wi-Fi 2.4GHz',
-        signalDbm: -61,
-        scheduleEnabled: true,
-        scheduleStart: '22:30',
-        scheduleEnd: '06:30',
-      ),
-      const ConnectedDevice(
-        mac: '18:66:DA:3F:05:C2',
-        ip: '192.168.100.31',
-        hostname: 'Dell-XPS-Work',
-        customName: 'لابتوب الشغل',
-        vendor: 'Dell',
-        category: DeviceCategory.laptop,
-        isOnline: true,
-        isTrusted: true,
-        currentDownMbps: 11.8,
-        currentUpMbps: 3.5,
-        connectionType: 'Wi-Fi 5GHz',
-        signalDbm: -51,
       ),
       const ConnectedDevice(
         mac: '28:6C:07:AB:49:DE',
         ip: '192.168.100.44',
-        hostname: 'Redmi-Note-13',
+        hostname: 'Redmi-Unknown',
         vendor: 'Xiaomi',
         category: DeviceCategory.phone,
         isOnline: true,
-        isTrusted: false, // Triggers Intruder Alert demo!
-        currentDownMbps: 14.5,
-        currentUpMbps: 1.8,
+        isTrusted: false,
+        currentDownMbps: 9.2,
+        currentUpMbps: 1.1,
         connectionType: 'Wi-Fi 2.4GHz',
-        signalDbm: -74,
       ),
     ];
   }
 
   @override
   Future<DriverAuthResult> connect() async {
-    await Future<void>.delayed(const Duration(milliseconds: 250));
-    return DriverAuthResult(success: true, message: 'Demo Connected (${profile.type.displayName})');
+    return const DriverAuthResult(success: true, message: 'Demo Mode');
   }
 
   @override
@@ -1249,107 +1305,31 @@ class DemoRouterDriver extends RouterDriver {
       if (d.isBlocked || !d.isOnline) {
         return d.copyWith(currentDownMbps: 0, currentUpMbps: 0);
       }
-      final maxD = d.downloadLimitMbps > 0 ? d.downloadLimitMbps.toDouble() : 60.0;
-      final jitter = (_rng.nextDouble() - 0.5) * 4.0;
-      final nextDown = (d.currentDownMbps + jitter).clamp(0.4, maxD);
-      final nextUp = (d.currentUpMbps + (_rng.nextDouble() - 0.5) * 1.2).clamp(0.1, 15.0);
-      return d.copyWith(
-        currentDownMbps: double.parse(nextDown.toStringAsFixed(1)),
-        currentUpMbps: double.parse(nextUp.toStringAsFixed(1)),
-      );
+      final base = d.currentDownMbps ?? 5.0;
+      final nextDown = (base + (_rng.nextDouble() - 0.5) * 2.0).clamp(0.5, 40.0);
+      return d.copyWith(currentDownMbps: double.parse(nextDown.toStringAsFixed(1)));
     }).toList();
     return List.unmodifiable(_devices);
   }
 
   @override
-  Future<LineStats> fetchLineStats() async {
-    final totalDown = _devices.fold<double>(0, (s, d) => s + d.currentDownMbps);
-    final totalUp = _devices.fold<double>(0, (s, d) => s + d.currentUpMbps);
-
-    switch (profile.type.lineType) {
-      case 'FTTH':
-        return LineStats(
-          lineType: 'FTTH',
-          uptime: '14d 06h 22m',
-          wanIp: profile.countryCode == 'SA' ? '94.96.142.88' : '156.204.88.14',
-          firmwareVersion: profile.type == RouterType.dzsZnidFtth ? 'DZS ZNID S4.1.24' : 'EG8145V5 V5R020C10',
-          totalDownMbps: double.parse(totalDown.toStringAsFixed(1)),
-          totalUpMbps: double.parse(totalUp.toStringAsFixed(1)),
-          opticalRxDbm: -17.8,
-          opticalTxDbm: 2.4,
-          ontTempC: 43.2,
-          gponState: 'O5 (Operation)',
-        );
-      case 'VDSL':
-        return LineStats(
-          lineType: 'VDSL',
-          uptime: '5d 18h 10m',
-          wanIp: '156.209.41.192',
-          firmwareVersion: 'ZXHN H168N V3.5 (WE)',
-          totalDownMbps: double.parse(totalDown.toStringAsFixed(1)),
-          totalUpMbps: double.parse(totalUp.toStringAsFixed(1)),
-          vdslDownSyncMbps: 64.8,
-          vdslUpSyncMbps: 12.4,
-          vdslMaxDownMbps: 88.5,
-          vdslMaxUpMbps: 22.1,
-          vdslDownSnrDb: 13.8,
-          vdslUpSnrDb: 16.4,
-          vdslDownAttenDb: 11.2,
-          vdslUpAttenDb: 8.6,
-        );
-      default:
-        return LineStats(
-          lineType: '5G',
-          uptime: '9d 11h 45m',
-          wanIp: '5.108.214.77',
-          firmwareVersion: 'H155-381 11.0.5',
-          totalDownMbps: double.parse(totalDown.toStringAsFixed(1)),
-          totalUpMbps: double.parse(totalUp.toStringAsFixed(1)),
-          rsrpDbm: -81,
-          rsrqDb: -8,
-          sinrDb: 21,
-          cellBand: 'n78 (3500 MHz) + B3',
-          cellId: '42001-98412',
-          networkMode: '5G SA',
-        );
-    }
-  }
+  Future<LineStats> fetchLineStats() async => const LineStats(
+        lineType: 'FTTH',
+        uptime: '4d 12h',
+        wanIp: '198.51.100.10',
+        firmwareVersion: 'Demo Firmware',
+        opticalRxDbm: -18.2,
+        opticalTxDbm: 2.3,
+        ontTempC: 44.0,
+        gponState: 'O5 (Demo)',
+      );
 
   @override
   Future<WifiConfig> fetchWifiConfig() async => _wifi;
 
   @override
-  Future<List<RouterSms>> fetchSms() async {
-    if (profile.type.lineType != '5G') return [];
-    return const [
-      RouterSms(
-        id: '1',
-        sender: 'STC',
-        content: 'عزيزي العميل، تم تجديد باقة بيتي 5G لا محدود بنجاح. نتمنى لك تجربة رائعة.',
-        date: '2026-12-26 10:15',
-        unread: true,
-      ),
-      RouterSms(
-        id: '2',
-        sender: 'STC',
-        content: 'فاتورتك الشهرية رقم 849201 صدرت بمبلغ 345.00 ريال شامل الضريبة.',
-        date: '2026-12-20 14:30',
-        unread: false,
-      ),
-    ];
-  }
-
-  @override
   Future<bool> setDeviceBlocked(String mac, bool block) async {
-    _devices = _devices
-        .map((d) => d.mac == mac
-            ? d.copyWith(
-                isBlocked: block,
-                currentDownMbps: block ? 0 : d.currentDownMbps,
-                currentUpMbps: block ? 0 : d.currentUpMbps,
-              )
-            : d)
-        .toList();
+    _devices = _devices.map((d) => d.mac == mac ? d.copyWith(isBlocked: block) : d).toList();
     return true;
   }
 
@@ -1363,13 +1343,10 @@ class DemoRouterDriver extends RouterDriver {
 
   @override
   Future<bool> updateWifiConfig(WifiConfig config) async {
-    _wifi = config;
+    _wifi = config.copyWith(loadedFromRouter: true);
     return true;
   }
 
   @override
-  Future<bool> reboot() async {
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    return true;
-  }
+  Future<bool> reboot() async => true;
 }

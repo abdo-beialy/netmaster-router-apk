@@ -29,8 +29,6 @@ class NetMasterApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           title: state.s.appName,
           theme: AppTheme.lightTheme(),
-          darkTheme: AppTheme.darkTheme(),
-          themeMode: state.isDarkMode ? ThemeMode.dark : ThemeMode.light,
           builder: (context, child) {
             return Directionality(
               textDirection: state.isArabic ? TextDirection.rtl : TextDirection.ltr,
@@ -55,22 +53,27 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _tabIndex = 0;
-  String _deviceFilter = 'all';
 
-  void _navigate(int index, {String? deviceFilter}) {
-    setState(() {
-      _tabIndex = index;
-      if (deviceFilter != null) _deviceFilter = deviceFilter;
-    });
+  void _navigate(int index) {
+    setState(() => _tabIndex = index);
   }
 
   @override
   Widget build(BuildContext context) {
     final s = widget.state.s;
+    final hasRouter = widget.state.hasProfiles;
+
+    if (!hasRouter && _tabIndex != 0) {
+      _tabIndex = 0;
+    }
 
     final screens = [
-      DashboardScreen(state: widget.state, onNavigate: _navigate),
-      DevicesScreen(state: widget.state, initialFilter: _deviceFilter),
+      DashboardScreen(
+        state: widget.state,
+        onNavigate: _navigate,
+        onAddRouter: () => showRouterEditorSheet(context, widget.state),
+      ),
+      DevicesScreen(state: widget.state),
       WifiScreen(state: widget.state),
       LineHealthScreen(state: widget.state),
       RoutersScreen(state: widget.state),
@@ -86,67 +89,42 @@ class _MainShellState extends State<MainShell> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(7),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [AppColors.primaryCyan, AppColors.accentPurple],
-                ),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(Icons.hub_rounded, color: Colors.white, size: 18),
-            ),
-            const SizedBox(width: 10),
-            Text(titles[_tabIndex]),
-          ],
-        ),
+        title: Text(titles[_tabIndex]),
         actions: [
-          IconButton(
-            tooltip: s.language,
-            icon: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.grey.withValues(alpha: 0.4)),
-              ),
-              child: Text(
-                widget.state.isArabic ? 'EN' : 'عربي',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-              ),
-            ),
+          TextButton(
             onPressed: widget.state.toggleLanguage,
+            child: Text(
+              widget.state.isArabic ? 'EN' : 'عربي',
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.primary),
+            ),
           ),
-          IconButton(
-            tooltip: s.theme,
-            icon: Icon(widget.state.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
-            onPressed: widget.state.toggleTheme,
-          ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 8),
         ],
       ),
       body: widget.state.isLoading
           ? const Center(child: CircularProgressIndicator())
           : IndexedStack(index: _tabIndex, children: screens),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (i) => _navigate(i),
-        destinations: [
-          NavigationDestination(icon: const Icon(Icons.dashboard_rounded), label: s.navDashboard),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: widget.state.unknownDevices.isNotEmpty,
-              label: Text('${widget.state.unknownDevices.length}'),
-              child: const Icon(Icons.devices_rounded),
-            ),
-            label: s.navDevices,
-          ),
-          NavigationDestination(icon: const Icon(Icons.wifi_rounded), label: s.navWifi),
-          NavigationDestination(icon: const Icon(Icons.monitor_heart_rounded), label: s.navHealth),
-          NavigationDestination(icon: const Icon(Icons.router_rounded), label: s.navRouters),
-        ],
-      ),
+      bottomNavigationBar: hasRouter
+          ? NavigationBar(
+              selectedIndex: _tabIndex,
+              onDestinationSelected: _navigate,
+              destinations: [
+                NavigationDestination(icon: const Icon(Icons.home_outlined), selectedIcon: const Icon(Icons.home_rounded), label: s.navDashboard),
+                NavigationDestination(
+                  icon: Badge(
+                    isLabelVisible: widget.state.unknownDevices.isNotEmpty,
+                    label: Text('${widget.state.unknownDevices.length}'),
+                    child: const Icon(Icons.devices_outlined),
+                  ),
+                  selectedIcon: const Icon(Icons.devices_rounded),
+                  label: s.navDevices,
+                ),
+                NavigationDestination(icon: const Icon(Icons.wifi_rounded), label: s.navWifi),
+                NavigationDestination(icon: const Icon(Icons.monitor_heart_outlined), selectedIcon: const Icon(Icons.monitor_heart_rounded), label: s.navHealth),
+                NavigationDestination(icon: const Icon(Icons.router_outlined), selectedIcon: const Icon(Icons.router_rounded), label: s.navRouters),
+              ],
+            )
+          : null,
     );
   }
 }

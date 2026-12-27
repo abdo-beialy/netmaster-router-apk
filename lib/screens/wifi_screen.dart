@@ -4,6 +4,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../models/router_models.dart';
 import '../services/app_state.dart';
 import '../theme/app_theme.dart';
+import 'admin_webview_screen.dart';
 
 class WifiScreen extends StatefulWidget {
   final AppState state;
@@ -15,19 +16,21 @@ class WifiScreen extends StatefulWidget {
 }
 
 class _WifiScreenState extends State<WifiScreen> {
-  late TextEditingController _ssid24;
-  late TextEditingController _pass24;
-  late TextEditingController _ssid5;
-  late TextEditingController _pass5;
-  late TextEditingController _guestSsid;
-  late TextEditingController _guestPass;
+  final _ssid24 = TextEditingController();
+  final _pass24 = TextEditingController();
+  final _ssid5 = TextEditingController();
+  final _pass5 = TextEditingController();
+  final _guestSsid = TextEditingController();
+  final _guestPass = TextEditingController();
 
   bool _enabled24 = true;
   bool _hidden24 = false;
-  bool _enabled5 = true;
+  bool _enabled5 = false;
   bool _guestEnabled = false;
   double _guestSpeedCap = 10;
   bool _showPasswords = false;
+  String? _syncedProfileId;
+  bool _syncedLoaded = false;
 
   @override
   void initState() {
@@ -35,14 +38,25 @@ class _WifiScreenState extends State<WifiScreen> {
     _syncFromState();
   }
 
+  @override
+  void didUpdateWidget(covariant WifiScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_syncedProfileId != widget.state.activeProfile?.id ||
+        _syncedLoaded != widget.state.wifiConfig.loadedFromRouter) {
+      _syncFromState();
+    }
+  }
+
   void _syncFromState() {
     final w = widget.state.wifiConfig;
-    _ssid24 = TextEditingController(text: w.ssid24);
-    _pass24 = TextEditingController(text: w.password24);
-    _ssid5 = TextEditingController(text: w.ssid5);
-    _pass5 = TextEditingController(text: w.password5);
-    _guestSsid = TextEditingController(text: w.guestSsid);
-    _guestPass = TextEditingController(text: w.guestPassword);
+    _syncedProfileId = widget.state.activeProfile?.id;
+    _syncedLoaded = w.loadedFromRouter;
+    _ssid24.text = w.ssid24 ?? '';
+    _pass24.text = w.password24 ?? '';
+    _ssid5.text = w.ssid5 ?? '';
+    _pass5.text = w.password5 ?? '';
+    _guestSsid.text = w.guestSsid ?? '';
+    _guestPass.text = w.guestPassword ?? '';
     _enabled24 = w.enabled24;
     _hidden24 = w.hidden24;
     _enabled5 = w.enabled5;
@@ -64,29 +78,91 @@ class _WifiScreenState extends State<WifiScreen> {
   @override
   Widget build(BuildContext context) {
     final s = widget.state.s;
+    final profile = widget.state.activeProfile;
+    final wifi = widget.state.wifiConfig;
+
+    if (widget.state.isLoadingWifi) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    // Never show empty or fake placeholder Wi-Fi fields if we could not read them from the router
+    if (!wifi.loadedFromRouter) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: CleanCard(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.wifi_off_rounded, size: 46, color: AppColors.textMuted),
+                const SizedBox(height: 16),
+                Text(
+                  s.wifiLoadFailedTitle,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  s.wifiLoadFailedDesc,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 22),
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: Text(s.retryRead),
+                    onPressed: widget.state.refreshWifiConfig,
+                  ),
+                ),
+                if (profile != null) ...[
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.web_rounded),
+                      label: Text(s.adminPanel),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => AdminWebViewScreen(profile: profile, isArabic: widget.state.isArabic),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 30),
+      padding: const EdgeInsets.all(20),
       children: [
         // 2.4 GHz Card
-        GlassCard(
-          padding: const EdgeInsets.all(16),
+        CleanCard(
+          padding: const EdgeInsets.all(20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  const Icon(Icons.wifi_rounded, color: AppColors.primaryCyan),
+                  const Icon(Icons.wifi_rounded, color: AppColors.primary),
                   const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(s.mainWifi24, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
-                  ),
+                  Expanded(child: Text(s.mainWifi24, style: Theme.of(context).textTheme.titleMedium)),
                   Switch(value: _enabled24, onChanged: (v) => setState(() => _enabled24 = v)),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
               TextField(controller: _ssid24, decoration: InputDecoration(labelText: s.ssidLabel)),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
               TextField(
                 controller: _pass24,
                 obscureText: !_showPasswords,
@@ -98,143 +174,135 @@ class _WifiScreenState extends State<WifiScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 10),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Row(
                     children: [
                       Checkbox(value: _hidden24, onChanged: (v) => setState(() => _hidden24 = v ?? false)),
-                      Text(s.hideSsid, style: const TextStyle(fontSize: 13)),
+                      Text(s.hideSsid, style: Theme.of(context).textTheme.bodyMedium),
                     ],
                   ),
-                  TextButton.icon(
-                    icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                    label: Text(s.showQrCode),
-                    onPressed: () => _showQr(context, _ssid24.text, _pass24.text),
-                  ),
+                  if (_ssid24.text.isNotEmpty)
+                    TextButton.icon(
+                      icon: const Icon(Icons.qr_code_2_rounded, size: 20),
+                      label: Text(s.showQrCode),
+                      onPressed: () => _showQr(context, _ssid24.text, _pass24.text),
+                    ),
                 ],
               ),
             ],
           ),
         ),
 
-        const SizedBox(height: 14),
-
-        // 5 GHz Card
-        GlassCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.network_wifi_rounded, color: AppColors.accentPurple),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(s.mainWifi5, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
-                  ),
-                  Switch(value: _enabled5, onChanged: (v) => setState(() => _enabled5 = v)),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(controller: _ssid5, decoration: InputDecoration(labelText: s.ssidLabel)),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _pass5,
-                obscureText: !_showPasswords,
-                decoration: InputDecoration(labelText: s.passwordLabel),
-              ),
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                  label: Text(s.showQrCode),
-                  onPressed: () => _showQr(context, _ssid5.text, _pass5.text),
+        if (wifi.ssid5 != null) ...[
+          const SizedBox(height: 18),
+          CleanCard(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.network_wifi_rounded, color: AppColors.primary),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(s.mainWifi5, style: Theme.of(context).textTheme.titleMedium)),
+                    Switch(value: _enabled5, onChanged: (v) => setState(() => _enabled5 = v)),
+                  ],
                 ),
-              ),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 14),
-
-        // Guest Wi-Fi Card
-        GlassCard(
-          borderColor: AppColors.success.withValues(alpha: 0.45),
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.people_alt_rounded, color: AppColors.success),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(s.guestWifi, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
-                  ),
-                  Switch(value: _guestEnabled, onChanged: (v) => setState(() => _guestEnabled = v)),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(controller: _guestSsid, decoration: InputDecoration(labelText: s.ssidLabel)),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _guestPass,
-                obscureText: !_showPasswords,
-                decoration: InputDecoration(labelText: s.passwordLabel),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(s.guestSpeedCap),
-                  Text('${_guestSpeedCap.round()} Mbps',
-                      style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.success)),
-                ],
-              ),
-              Slider(
-                value: _guestSpeedCap,
-                min: 2,
-                max: 50,
-                divisions: 24,
-                onChanged: (v) => setState(() => _guestSpeedCap = v),
-              ),
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: FilledButton.tonalIcon(
-                  icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                  label: Text(s.showQrCode),
-                  onPressed: () => _showQr(context, _guestSsid.text, _guestPass.text),
+                const SizedBox(height: 14),
+                TextField(controller: _ssid5, decoration: InputDecoration(labelText: s.ssidLabel)),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _pass5,
+                  obscureText: !_showPasswords,
+                  decoration: InputDecoration(labelText: s.passwordLabel),
                 ),
-              ),
-            ],
+                if (_ssid5.text.isNotEmpty)
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.qr_code_2_rounded, size: 20),
+                      label: Text(s.showQrCode),
+                      onPressed: () => _showQr(context, _ssid5.text, _pass5.text),
+                    ),
+                  ),
+              ],
+            ),
           ),
-        ),
+        ],
 
-        const SizedBox(height: 18),
+        if (wifi.guestSsid != null) ...[
+          const SizedBox(height: 18),
+          CleanCard(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.people_outline_rounded, color: AppColors.primary),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(s.guestWifi, style: Theme.of(context).textTheme.titleMedium)),
+                    Switch(value: _guestEnabled, onChanged: (v) => setState(() => _guestEnabled = v)),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                TextField(controller: _guestSsid, decoration: InputDecoration(labelText: s.ssidLabel)),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _guestPass,
+                  obscureText: !_showPasswords,
+                  decoration: InputDecoration(labelText: s.passwordLabel),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(s.guestSpeedCap, style: Theme.of(context).textTheme.bodyMedium),
+                    Text('${_guestSpeedCap.round()} Mbps',
+                        style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary)),
+                  ],
+                ),
+                Slider(
+                  value: _guestSpeedCap,
+                  min: 2,
+                  max: 50,
+                  divisions: 24,
+                  onChanged: (v) => setState(() => _guestSpeedCap = v),
+                ),
+              ],
+            ),
+          ),
+        ],
+
+        const SizedBox(height: 22),
         SizedBox(
-          height: 50,
+          height: 54,
           child: FilledButton.icon(
             icon: const Icon(Icons.save_rounded),
-            label: Text(s.applyWifi, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+            label: Text(s.applyWifi),
             onPressed: () async {
               final next = WifiConfig(
+                loadedFromRouter: true,
                 ssid24: _ssid24.text.trim(),
                 password24: _pass24.text,
                 enabled24: _enabled24,
                 hidden24: _hidden24,
-                ssid5: _ssid5.text.trim(),
-                password5: _pass5.text,
+                ssid5: wifi.ssid5 != null ? _ssid5.text.trim() : null,
+                password5: wifi.ssid5 != null ? _pass5.text : null,
                 enabled5: _enabled5,
-                guestSsid: _guestSsid.text.trim(),
-                guestPassword: _guestPass.text,
+                guestSsid: wifi.guestSsid != null ? _guestSsid.text.trim() : null,
+                guestPassword: wifi.guestSsid != null ? _guestPass.text : null,
                 guestEnabled: _guestEnabled,
                 guestSpeedLimitMbps: _guestSpeedCap.round(),
               );
-              await widget.state.saveWifiConfig(next);
+              final ok = await widget.state.saveWifiConfig(next);
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.wifiUpdated)));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(ok ? s.wifiUpdated : s.actionFailed)),
+                );
               }
             },
           ),
@@ -252,15 +320,13 @@ class _WifiScreenState extends State<WifiScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18)),
-              child: QrImageView(data: 'WIFI:T:WPA;S:$ssid;P:$pass;;', size: 210),
-            ),
+            QrImageView(data: 'WIFI:T:WPA;S:$ssid;P:$pass;;', size: 210),
             const SizedBox(height: 12),
-            Text(s.scanToConnect, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12.5)),
-            const SizedBox(height: 6),
-            SelectableText('${s.passwordLabel}: $pass', style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text(s.scanToConnect, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+            if (pass.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SelectableText('${s.passwordLabel}: $pass', style: const TextStyle(fontWeight: FontWeight.w700)),
+            ],
           ],
         ),
         actions: [

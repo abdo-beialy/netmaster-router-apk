@@ -95,8 +95,6 @@ extension RouterTypeMeta on RouterType {
           lineType: 'FTTH',
         );
       case RouterType.zteVdsl:
-      case RouterType.huaweiVdsl:
-      case RouterType.tpLink:
         return const RouterCapabilities(
           supportsPerDeviceSpeedLimit: true,
           supportsBlockDevice: true,
@@ -107,13 +105,25 @@ extension RouterTypeMeta on RouterType {
           supportsReboot: true,
           lineType: 'VDSL',
         );
+      case RouterType.huaweiVdsl:
+      case RouterType.tpLink:
+        return const RouterCapabilities(
+          supportsPerDeviceSpeedLimit: false,
+          supportsBlockDevice: false,
+          supportsWifiControl: false,
+          supportsGuestWifi: false,
+          supportsLineStats: false,
+          supportsSms: false,
+          supportsReboot: true,
+          lineType: 'VDSL',
+        );
       case RouterType.huawei5gHilink:
       case RouterType.zte5gCpe:
         return const RouterCapabilities(
           supportsPerDeviceSpeedLimit: false,
           supportsBlockDevice: true,
           supportsWifiControl: true,
-          supportsGuestWifi: true,
+          supportsGuestWifi: false,
           supportsLineStats: true,
           supportsSms: true,
           supportsReboot: true,
@@ -163,7 +173,7 @@ class RouterProfile {
   final String ispName;
   final String gatewayIp;
   final String username;
-  final String password;
+  final String password; // Stored ONLY in FlutterSecureStorage, NEVER serialized in SharedPreferences JSON
   final RouterType type;
   final bool isDemo;
 
@@ -203,6 +213,7 @@ class RouterProfile {
     );
   }
 
+  /// Intentionally excludes [password] so credentials are never written in plain text.
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
@@ -210,12 +221,11 @@ class RouterProfile {
         'ispName': ispName,
         'gatewayIp': gatewayIp,
         'username': username,
-        'password': password,
         'type': type.name,
         'isDemo': isDemo,
       };
 
-  factory RouterProfile.fromJson(Map<String, dynamic> json) {
+  factory RouterProfile.fromJson(Map<String, dynamic> json, {String password = ''}) {
     final typeName = json['type'] as String? ?? 'genericLan';
     final matchedType = RouterType.values.firstWhere(
       (t) => t.name == typeName,
@@ -225,10 +235,10 @@ class RouterProfile {
       id: json['id'] as String? ?? DateTime.now().millisecondsSinceEpoch.toString(),
       name: json['name'] as String? ?? 'My Router',
       countryCode: json['countryCode'] as String? ?? 'SA',
-      ispName: json['ispName'] as String? ?? 'STC',
+      ispName: json['ispName'] as String? ?? '',
       gatewayIp: json['gatewayIp'] as String? ?? matchedType.defaultGateway,
       username: json['username'] as String? ?? matchedType.defaultUsername,
-      password: json['password'] as String? ?? '',
+      password: password,
       type: matchedType,
       isDemo: json['isDemo'] as bool? ?? false,
     );
@@ -249,13 +259,12 @@ class ConnectedDevice {
   final bool isTrusted;
   final int downloadLimitMbps; // 0 = unlimited
   final int uploadLimitMbps; // 0 = unlimited
-  final double currentDownMbps;
-  final double currentUpMbps;
-  final String connectionType; // 'Wi-Fi 5GHz', 'Wi-Fi 2.4GHz', 'LAN'
-  final int signalDbm;
+  final double? currentDownMbps;
+  final double? currentUpMbps;
+  final String connectionType;
   final bool scheduleEnabled;
-  final String scheduleStart; // HH:mm
-  final String scheduleEnd; // HH:mm
+  final String scheduleStart;
+  final String scheduleEnd;
 
   const ConnectedDevice({
     required this.mac,
@@ -269,10 +278,9 @@ class ConnectedDevice {
     this.isTrusted = true,
     this.downloadLimitMbps = 0,
     this.uploadLimitMbps = 0,
-    this.currentDownMbps = 0,
-    this.currentUpMbps = 0,
-    this.connectionType = 'Wi-Fi 5GHz',
-    this.signalDbm = -52,
+    this.currentDownMbps,
+    this.currentUpMbps,
+    this.connectionType = 'Wi-Fi / LAN',
     this.scheduleEnabled = false,
     this.scheduleStart = '23:00',
     this.scheduleEnd = '07:00',
@@ -296,7 +304,6 @@ class ConnectedDevice {
     double? currentDownMbps,
     double? currentUpMbps,
     String? connectionType,
-    int? signalDbm,
     bool? scheduleEnabled,
     String? scheduleStart,
     String? scheduleEnd,
@@ -316,7 +323,6 @@ class ConnectedDevice {
       currentDownMbps: currentDownMbps ?? this.currentDownMbps,
       currentUpMbps: currentUpMbps ?? this.currentUpMbps,
       connectionType: connectionType ?? this.connectionType,
-      signalDbm: signalDbm ?? this.signalDbm,
       scheduleEnabled: scheduleEnabled ?? this.scheduleEnabled,
       scheduleStart: scheduleStart ?? this.scheduleStart,
       scheduleEnd: scheduleEnd ?? this.scheduleEnd,
@@ -326,11 +332,9 @@ class ConnectedDevice {
 
 class LineStats {
   final String lineType; // 'FTTH', 'VDSL', '5G', 'LAN'
-  final String uptime;
-  final String wanIp;
-  final String firmwareVersion;
-  final double totalDownMbps;
-  final double totalUpMbps;
+  final String? uptime;
+  final String? wanIp;
+  final String? firmwareVersion;
 
   // FTTH (Huawei EG8145V5 / DZS ZNID)
   final double? opticalRxDbm;
@@ -358,11 +362,9 @@ class LineStats {
 
   const LineStats({
     required this.lineType,
-    this.uptime = '—',
-    this.wanIp = '—',
-    this.firmwareVersion = '—',
-    this.totalDownMbps = 0,
-    this.totalUpMbps = 0,
+    this.uptime,
+    this.wanIp,
+    this.firmwareVersion,
     this.opticalRxDbm,
     this.opticalTxDbm,
     this.ontTempC,
@@ -385,33 +387,36 @@ class LineStats {
 }
 
 class WifiConfig {
-  final String ssid24;
-  final String password24;
+  final bool loadedFromRouter;
+  final String? ssid24;
+  final String? password24;
   final bool enabled24;
   final bool hidden24;
-  final String ssid5;
-  final String password5;
+  final String? ssid5;
+  final String? password5;
   final bool enabled5;
-  final String guestSsid;
-  final String guestPassword;
+  final String? guestSsid;
+  final String? guestPassword;
   final bool guestEnabled;
   final int guestSpeedLimitMbps;
 
   const WifiConfig({
-    this.ssid24 = 'Home_WiFi',
-    this.password24 = '12345678',
+    this.loadedFromRouter = false,
+    this.ssid24,
+    this.password24,
     this.enabled24 = true,
     this.hidden24 = false,
-    this.ssid5 = 'Home_WiFi_5G',
-    this.password5 = '12345678',
-    this.enabled5 = true,
-    this.guestSsid = 'Home_Guest',
-    this.guestPassword = 'Guest2026',
+    this.ssid5,
+    this.password5,
+    this.enabled5 = false,
+    this.guestSsid,
+    this.guestPassword,
     this.guestEnabled = false,
     this.guestSpeedLimitMbps = 10,
   });
 
   WifiConfig copyWith({
+    bool? loadedFromRouter,
     String? ssid24,
     String? password24,
     bool? enabled24,
@@ -425,6 +430,7 @@ class WifiConfig {
     int? guestSpeedLimitMbps,
   }) {
     return WifiConfig(
+      loadedFromRouter: loadedFromRouter ?? this.loadedFromRouter,
       ssid24: ssid24 ?? this.ssid24,
       password24: password24 ?? this.password24,
       enabled24: enabled24 ?? this.enabled24,

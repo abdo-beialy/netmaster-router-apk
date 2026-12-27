@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,41 +12,48 @@ import '../models/router_models.dart';
 import 'router_driver.dart';
 
 class SpeedTestResult {
-  final int pingMs;
-  final double downloadMbps;
-  final double uploadMbps;
+  final int? pingMs;
+  final double? downloadMbps;
+  final double? uploadMbps;
+  final bool failed;
   final DateTime timestamp;
 
   const SpeedTestResult({
-    required this.pingMs,
-    required this.downloadMbps,
-    required this.uploadMbps,
+    this.pingMs,
+    this.downloadMbps,
+    this.uploadMbps,
+    this.failed = false,
     required this.timestamp,
   });
 }
 
 class AppState extends ChangeNotifier {
-  static const _kProfilesKey = 'nm_router_profiles_v1';
-  static const _kActiveProfileIdKey = 'nm_active_profile_id_v1';
-  static const _kIsArabicKey = 'nm_is_arabic_v1';
-  static const _kIsDarkKey = 'nm_is_dark_v1';
-  static const _kCustomNamesKey = 'nm_custom_names_v1';
-  static const _kTrustedMacsKey = 'nm_trusted_macs_v1';
-  static const _kSchedulesKey = 'nm_schedules_v1';
+  static const _kProfilesKey = 'nm_router_profiles_v2';
+  static const _kActiveProfileIdKey = 'nm_active_profile_id_v2';
+  static const _kIsArabicKey = 'nm_is_arabic_v2';
+  static const _kCustomNamesKey = 'nm_custom_names_v2';
+  static const _kTrustedMacsKey = 'nm_trusted_macs_v2';
+  static const _kSchedulesKey = 'nm_schedules_v2';
+  static const _kPwdPrefix = 'nm_router_pwd_';
+
+  final FlutterSecureStorage _secureStorage;
+
+  AppState({FlutterSecureStorage? secureStorage})
+      : _secureStorage = secureStorage ?? const FlutterSecureStorage();
 
   bool _isArabic = true;
-  bool _isDarkMode = true;
   bool _isLoading = false;
   bool _isConnected = false;
   String _connectionMessage = '';
 
   List<RouterProfile> _profiles = [];
-  String _activeProfileId = '';
+  String? _activeProfileId;
   RouterDriver? _driver;
 
   List<ConnectedDevice> _devices = [];
-  LineStats _lineStats = const LineStats(lineType: 'FTTH');
-  WifiConfig _wifiConfig = const WifiConfig();
+  LineStats _lineStats = const LineStats(lineType: 'LAN');
+  WifiConfig _wifiConfig = const WifiConfig(loadedFromRouter: false);
+  bool _isLoadingWifi = false;
   List<RouterSms> _smsList = [];
 
   Map<String, String> _customNames = {};
@@ -56,18 +64,22 @@ class AppState extends ChangeNotifier {
   SpeedTestResult? _lastSpeedTest;
 
   bool get isArabic => _isArabic;
-  bool get isDarkMode => _isDarkMode;
   bool get isLoading => _isLoading;
+  bool get isLoadingWifi => _isLoadingWifi;
   bool get isConnected => _isConnected;
   String get connectionMessage => _connectionMessage;
   AppStrings get s => AppStrings(_isArabic);
 
+  bool get hasProfiles => _profiles.isNotEmpty;
   List<RouterProfile> get profiles => List.unmodifiable(_profiles);
-  RouterProfile get activeProfile => _profiles.firstWhere(
-        (p) => p.id == _activeProfileId,
-        orElse: () => _profiles.first,
-      );
-  RouterCapabilities get capabilities => activeProfile.type.capabilities;
+  RouterProfile? get activeProfile {
+    if (_profiles.isEmpty) return null;
+    if (_activeProfileId == null) return _profiles.first;
+    final idx = _profiles.indexWhere((p) => p.id == _activeProfileId);
+    return idx >= 0 ? _profiles[idx] : _profiles.first;
+  }
+
+  RouterCapabilities get capabilities => activeProfile?.type.capabilities ?? RouterType.genericLan.capabilities;
 
   List<ConnectedDevice> get devices => List.unmodifiable(_devices);
   List<ConnectedDevice> get unknownDevices => _devices.where((d) => !d.isTrusted && !d.isBlocked).toList();
@@ -84,7 +96,6 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     _isArabic = prefs.getBool(_kIsArabicKey) ?? true;
-    _isDarkMode = prefs.getBool(_kIsDarkKey) ?? true;
 
     final namesRaw = prefs.getString(_kCustomNamesKey);
     if (namesRaw != null) {
@@ -105,80 +116,57 @@ class AppState extends ChangeNotifier {
     final profilesRaw = prefs.getString(_kProfilesKey);
     if (profilesRaw != null) {
       final list = jsonDecode(profilesRaw) as List;
-      _profiles = list.map((e) => RouterProfile.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+      final loaded = <RouterProfile>[];
+      for (final item in list) {
+        final map = Map<String, dynamic>.from(item as Map);
+        final id = map['id'] as String? ?? '';
+        String pwd = '';
+        try {
+          pwd = await _secureStorage.read(key: '$_kPwdPrefix$id') ?? '';
+        } catch (_) {}
+        loaded.add(RouterProfile.fromJson(map, password: pwd));
+      }
+      _profiles = loaded;
     }
 
-    if (_profiles.isEmpty) {
-      _profiles = _defaultProfiles();
-      await _persistProfiles();
+    // Start empty if no real router has been added yet (no automatic demo routers).
+    if (_profiles.isNotEmpty) {
+      _activeProfileId = prefs.getString(_kActiveProfileIdKey) ?? _profiles.first.id;
+      if (!_profiles.any((p) => p.id == _activeProfileId)) {
+        _activeProfileId = _profiles.first.id;
+      }
+      await connectActiveProfile();
+    } else {
+      notifyListeners();
     }
-
-    _activeProfileId = prefs.getString(_kActiveProfileIdKey) ?? _profiles.first.id;
-    if (!_profiles.any((p) => p.id == _activeProfileId)) {
-      _activeProfileId = _profiles.first.id;
-    }
-
-    await connectActiveProfile();
   }
 
-  List<RouterProfile> _defaultProfiles() => const [
-        RouterProfile(
-          id: 'preset_sa_eg8145v5',
-          name: 'بيت السعودية • STC Fiber',
-          countryCode: 'SA',
-          ispName: 'STC FTTH',
-          gatewayIp: '192.168.100.1',
-          username: 'telecomadmin',
-          password: '',
-          type: RouterType.huaweiEg8145v5Ftth,
-          isDemo: true,
-        ),
-        RouterProfile(
-          id: 'preset_sa_dzs_znid',
-          name: 'فايبر السعودية • DZS ZNID',
-          countryCode: 'SA',
-          ispName: 'STC / Mobily FTTH',
-          gatewayIp: '192.168.1.1',
-          username: 'admin',
-          password: '',
-          type: RouterType.dzsZnidFtth,
-          isDemo: true,
-        ),
-        RouterProfile(
-          id: 'preset_eg_we_zte',
-          name: 'بيت مصر • WE VDSL',
-          countryCode: 'EG',
-          ispName: 'WE Egypt',
-          gatewayIp: '192.168.1.1',
-          username: 'admin',
-          password: '',
-          type: RouterType.zteVdsl,
-          isDemo: true,
-        ),
-        RouterProfile(
-          id: 'preset_sa_5g_huawei',
-          name: 'راوتر 5G • STC / Zain',
-          countryCode: 'SA',
-          ispName: 'STC 5G',
-          gatewayIp: '192.168.8.1',
-          username: 'admin',
-          password: '',
-          type: RouterType.huawei5gHilink,
-          isDemo: true,
-        ),
-      ];
+  /// Explicitly opt-in to Demo Mode when the user clicks the Demo button.
+  Future<void> enableDemoMode() async {
+    const demoId = 'explicit_demo_router';
+    final existing = _profiles.any((p) => p.id == demoId);
+    if (!existing) {
+      final demo = RouterProfile(
+        id: demoId,
+        name: _isArabic ? 'راوتر تجريبي (بيانات وهمية)' : 'Demo Router (Simulated)',
+        countryCode: 'SA',
+        ispName: 'Demo',
+        gatewayIp: '192.168.100.1',
+        username: 'demo',
+        password: '',
+        type: RouterType.huaweiEg8145v5Ftth,
+        isDemo: true,
+      );
+      await addOrUpdateProfile(demo, selectImmediately: true);
+    } else {
+      await selectProfile(demoId);
+    }
+  }
 
   Future<void> toggleLanguage() async {
     _isArabic = !_isArabic;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kIsArabicKey, _isArabic);
-    notifyListeners();
-  }
-
-  Future<void> toggleTheme() async {
-    _isDarkMode = !_isDarkMode;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_kIsDarkKey, _isDarkMode);
     notifyListeners();
   }
 
@@ -190,6 +178,15 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> addOrUpdateProfile(RouterProfile profile, {bool selectImmediately = true}) async {
+    // Save password ONLY in encrypted secure storage
+    try {
+      if (profile.password.isNotEmpty) {
+        await _secureStorage.write(key: '$_kPwdPrefix${profile.id}', value: profile.password);
+      } else {
+        await _secureStorage.delete(key: '$_kPwdPrefix${profile.id}');
+      }
+    } catch (_) {}
+
     final idx = _profiles.indexWhere((p) => p.id == profile.id);
     if (idx >= 0) {
       _profiles[idx] = profile;
@@ -205,10 +202,23 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deleteProfile(String id) async {
-    if (_profiles.length <= 1) return;
     _profiles.removeWhere((p) => p.id == id);
+    try {
+      await _secureStorage.delete(key: '$_kPwdPrefix$id');
+    } catch (_) {}
     await _persistProfiles();
-    if (_activeProfileId == id) {
+
+    if (_profiles.isEmpty) {
+      _activeProfileId = null;
+      _driver?.dispose();
+      _driver = null;
+      _isConnected = false;
+      _devices = [];
+      _lineStats = const LineStats(lineType: 'LAN');
+      _wifiConfig = const WifiConfig(loadedFromRouter: false);
+      _smsList = [];
+      notifyListeners();
+    } else if (_activeProfileId == id) {
       await selectProfile(_profiles.first.id);
     } else {
       notifyListeners();
@@ -217,15 +227,19 @@ class AppState extends ChangeNotifier {
 
   Future<void> _persistProfiles() async {
     final prefs = await SharedPreferences.getInstance();
+    // RouterProfile.toJson() strips password — never written to plain-text SharedPreferences
     await prefs.setString(_kProfilesKey, jsonEncode(_profiles.map((p) => p.toJson()).toList()));
   }
 
   Future<void> connectActiveProfile() async {
+    final profile = activeProfile;
+    if (profile == null) return;
+
     _isLoading = true;
     notifyListeners();
 
     _driver?.dispose();
-    _driver = RouterDriverFactory.create(activeProfile);
+    _driver = RouterDriverFactory.create(profile);
 
     final auth = await _driver!.connect();
     _isConnected = auth.success;
@@ -242,13 +256,26 @@ class AppState extends ChangeNotifier {
       final rawDevices = await _driver!.fetchDevices();
       _devices = rawDevices.map(_applyLocalMetadata).toList();
       _lineStats = await _driver!.fetchLineStats();
-      _wifiConfig = await _driver!.fetchWifiConfig();
+      await refreshWifiConfig();
       if (capabilities.supportsSms) {
         _smsList = await _driver!.fetchSms();
       } else {
         _smsList = [];
       }
     } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> refreshWifiConfig() async {
+    if (_driver == null) return;
+    _isLoadingWifi = true;
+    notifyListeners();
+    try {
+      _wifiConfig = await _driver!.fetchWifiConfig();
+    } catch (_) {
+      _wifiConfig = const WifiConfig(loadedFromRouter: false);
+    }
+    _isLoadingWifi = false;
     notifyListeners();
   }
 
@@ -268,15 +295,9 @@ class AppState extends ChangeNotifier {
   Future<bool> toggleBlockDevice(ConnectedDevice device) async {
     final nextBlocked = !device.isBlocked;
     final ok = await (_driver?.setDeviceBlocked(device.mac, nextBlocked) ?? Future.value(false));
-    if (ok || activeProfile.isDemo) {
+    if (ok) {
       _devices = _devices
-          .map((d) => d.mac == device.mac
-              ? d.copyWith(
-                  isBlocked: nextBlocked,
-                  currentDownMbps: nextBlocked ? 0 : d.currentDownMbps,
-                  currentUpMbps: nextBlocked ? 0 : d.currentUpMbps,
-                )
-              : d)
+          .map((d) => d.mac == device.mac ? d.copyWith(isBlocked: nextBlocked) : d)
           .toList();
       notifyListeners();
       return true;
@@ -284,7 +305,7 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  Future<void> updateDeviceControl({
+  Future<bool> updateDeviceControl({
     required ConnectedDevice device,
     required String customName,
     required bool isTrusted,
@@ -317,15 +338,19 @@ class AppState extends ChangeNotifier {
     };
     await prefs.setString(_kSchedulesKey, jsonEncode(_schedules));
 
-    await _driver?.setDeviceSpeedLimit(device.mac, device.ip, downloadLimitMbps, uploadLimitMbps);
+    var qosApplied = true;
+    if (downloadLimitMbps != device.downloadLimitMbps || uploadLimitMbps != device.uploadLimitMbps) {
+      qosApplied = await (_driver?.setDeviceSpeedLimit(device.mac, device.ip, downloadLimitMbps, uploadLimitMbps) ??
+          Future.value(false));
+    }
 
     _devices = _devices
         .map((d) => d.mac == device.mac
             ? d.copyWith(
                 customName: customName.trim().isEmpty ? null : customName.trim(),
                 isTrusted: isTrusted,
-                downloadLimitMbps: downloadLimitMbps,
-                uploadLimitMbps: uploadLimitMbps,
+                downloadLimitMbps: qosApplied ? downloadLimitMbps : d.downloadLimitMbps,
+                uploadLimitMbps: qosApplied ? uploadLimitMbps : d.uploadLimitMbps,
                 scheduleEnabled: scheduleEnabled,
                 scheduleStart: scheduleStart,
                 scheduleEnd: scheduleEnd,
@@ -333,12 +358,13 @@ class AppState extends ChangeNotifier {
             : d)
         .toList();
     notifyListeners();
+    return qosApplied;
   }
 
   Future<bool> saveWifiConfig(WifiConfig config) async {
     final ok = await (_driver?.updateWifiConfig(config) ?? Future.value(false));
-    if (ok || activeProfile.isDemo) {
-      _wifiConfig = config;
+    if (ok) {
+      _wifiConfig = config.copyWith(loadedFromRouter: true);
       notifyListeners();
       return true;
     }
@@ -349,24 +375,24 @@ class AppState extends ChangeNotifier {
     return await (_driver?.reboot() ?? Future.value(false));
   }
 
+  /// Real network ping + download test; NEVER fabricates fallback numbers if offline.
   Future<void> runSpeedAndPingTest() async {
     if (_isRunningSpeedTest) return;
     _isRunningSpeedTest = true;
     notifyListeners();
 
-    int pingMs = 18;
-    double downMbps = 0;
-    double upMbps = 0;
+    int? pingMs;
+    double? downMbps;
+    double? upMbps;
+    bool failed = false;
 
     try {
-      // Measure real TCP ping to Cloudflare 1.1.1.1:443
       final swPing = Stopwatch()..start();
       final sock = await Socket.connect('1.1.1.1', 443, timeout: const Duration(seconds: 3));
       swPing.stop();
       sock.destroy();
       pingMs = swPing.elapsedMilliseconds.clamp(1, 999);
 
-      // Measure real HTTP download throughput using a 2MB test payload
       final swDown = Stopwatch()..start();
       final res = await http
           .get(Uri.parse('https://speed.cloudflare.com/__down?bytes=2000000'))
@@ -376,23 +402,18 @@ class AppState extends ChangeNotifier {
         final bits = res.bodyBytes.length * 8.0;
         final seconds = swDown.elapsedMilliseconds / 1000.0;
         downMbps = double.parse(((bits / seconds) / 1000000.0).toStringAsFixed(1));
-        upMbps = double.parse((downMbps * 0.32).toStringAsFixed(1));
+      } else {
+        failed = true;
       }
     } catch (_) {
-      // Fallback if offline or blocked on LAN
-      downMbps = activeProfile.type.lineType == 'FTTH'
-          ? 248.6
-          : (activeProfile.type.lineType == '5G' ? 312.4 : 58.2);
-      upMbps = activeProfile.type.lineType == 'FTTH'
-          ? 84.2
-          : (activeProfile.type.lineType == '5G' ? 46.8 : 11.4);
-      pingMs = activeProfile.type.lineType == 'FTTH' ? 7 : (activeProfile.type.lineType == '5G' ? 21 : 19);
+      failed = true;
     }
 
     _lastSpeedTest = SpeedTestResult(
       pingMs: pingMs,
       downloadMbps: downMbps,
-      uploadMbps: upMbps,
+      uploadMbps: upMbps, // Upload test not measured — honestly stays null ("غير متاح")
+      failed: failed && pingMs == null && downMbps == null,
       timestamp: DateTime.now(),
     );
     _isRunningSpeedTest = false;
