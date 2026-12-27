@@ -128,6 +128,7 @@ class _MainShellState extends State<MainShell> {
         availableUpdate: _availableUpdate,
         updateProgress: _updateProgress,
         onInstallUpdate: _installUpdate,
+        onNavigate: (i) => setState(() => _tabIndex = i),
       ),
       WifiScreen(state: widget.state),
       RouterSettingsScreen(state: widget.state),

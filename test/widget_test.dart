@@ -181,8 +181,8 @@ void main() {
   });
 
   test('Update fallback version matches pubspec release (no update loop)', () {
-    expect(AppUpdateService.currentVersion, '1.0.8');
-    expect(AppUpdateService.isNewerVersion('1.0.8', AppUpdateService.currentVersion), isFalse);
+    expect(AppUpdateService.currentVersion, '1.0.9');
+    expect(AppUpdateService.isNewerVersion('1.0.9', AppUpdateService.currentVersion), isFalse);
   });
 
   test('DZS wifi parser reads Broadcom JS vars and JSON', () {

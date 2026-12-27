@@ -302,14 +302,15 @@ class _TopTabBtn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(999),
       onTap: onTap,
       child: Container(
         height: 44,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: selected ? AppColors.primary : AppColors.background,
-          borderRadius: BorderRadius.circular(12),
+          gradient: selected ? AppColors.heroGradient : null,
+          color: selected ? null : AppColors.pastelBlue,
+          borderRadius: BorderRadius.circular(999),
         ),
         child: Text(
           label,

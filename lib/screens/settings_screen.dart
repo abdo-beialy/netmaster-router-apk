@@ -107,7 +107,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // Updates section
         _SectionTitle(title: isAr ? 'تحديثات التطبيق' : 'App Updates'),
         Container(
-          color: AppColors.surface,
+          margin: const EdgeInsets.symmetric(horizontal: 20),
+          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: AppColors.border)),
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -181,7 +183,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // Internet speed test (restored from v1 line-health screen)
         _SectionTitle(title: widget.state.s.speedTest),
         Container(
-          color: AppColors.surface,
+          margin: const EdgeInsets.symmetric(horizontal: 20),
+          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: AppColors.border)),
           padding: const EdgeInsets.all(24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

@@ -1,10 +1,25 @@
 import 'package:flutter/material.dart';
 
 class AppColors {
-  static const background = Color(0xFFF7F5F0);
+  static const background = Color(0xFFF4F6FB);
   static const surface = Color(0xFFFFFFFF);
-  static const border = Color(0xFFE7E2D8);
-  static const primary = Color(0xFF0B7A8C);
+  static const border = Color(0xFFE3E8F2);
+  static const primary = Color(0xFF3B5BDB);
+  static const gradientStart = Color(0xFF2563EB); // blue
+  static const gradientMid = Color(0xFF5B5BD6); // indigo
+  static const gradientEnd = Color(0xFF7C3AED); // violet
+  static const heroGradient = LinearGradient(
+    colors: [gradientStart, gradientMid, gradientEnd],
+    begin: AlignmentDirectional.topStart,
+    end: AlignmentDirectional.bottomEnd,
+  );
+  // Soft pastel feature tiles (2025/2026 style)
+  static const pastelTeal = Color(0xFFDCE9FD);
+  static const pastelBlue = Color(0xFFDCE9FD);
+  static const pastelViolet = Color(0xFFE9E2FD);
+  static const pastelPink = Color(0xFFFCE3EC);
+  static const pastelAmber = Color(0xFFFDF0D5);
+  static const pastelGreen = Color(0xFFDCF5E3);
   static const textPrimary = Color(0xFF0F172A);
   static const textSecondary = Color(0xFF475569);
   static const textMuted = Color(0xFF64748B);
@@ -135,7 +150,7 @@ class CleanCard extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
         color: backgroundColor ?? AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(color: borderColor ?? AppColors.border, width: 1),
       ),
       child: child,

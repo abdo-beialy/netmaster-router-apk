@@ -13,6 +13,7 @@ class HomeDevicesScreen extends StatefulWidget {
   final AppUpdateInfo? availableUpdate;
   final double? updateProgress;
   final VoidCallback onInstallUpdate;
+  final void Function(int tab)? onNavigate;
 
   const HomeDevicesScreen({
     super.key,
@@ -20,6 +21,7 @@ class HomeDevicesScreen extends StatefulWidget {
     required this.availableUpdate,
     required this.updateProgress,
     required this.onInstallUpdate,
+    this.onNavigate,
   });
 
   @override
@@ -104,78 +106,123 @@ class _HomeDevicesScreenState extends State<HomeDevicesScreen> {
               ),
             ),
 
-          // Top clean summary header (White surface, zero heavy cards or gradients)
-          Container(
-            color: AppColors.surface,
-            padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Router name + green dot + Connected
-                Row(
-                  children: [
-                    if (profile.type.imageBytes != null) ...[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.memory(profile.type.imageBytes!,
-                            width: 64, height: 52, fit: BoxFit.cover),
+          // Modern gradient hero: connected network + live stats
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+            child: Container(
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                gradient: AppColors.heroGradient,
+                borderRadius: BorderRadius.circular(28),
+                boxShadow: [
+                  BoxShadow(color: AppColors.gradientMid.withValues(alpha: 0.35),
+                      blurRadius: 24, offset: const Offset(0, 10)),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 52, height: 52,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: profile.type.imageBytes != null
+                            ? ClipRRect(
+                                borderRadius: BorderRadius.circular(16),
+                                child: Image.memory(profile.type.imageBytes!, fit: BoxFit.cover))
+                            : const Icon(Icons.wifi_rounded, color: Colors.white, size: 28),
                       ),
                       const SizedBox(width: 14),
-                    ],
-                    Expanded(
-                      child: Text(
-                        profile.name,
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.textPrimary,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              state.wifiConfig.ssid24 ?? profile.name,
+                              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
+                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(profile.name,
+                                style: TextStyle(fontSize: 13, color: Colors.white.withValues(alpha: 0.85)),
+                                maxLines: 1, overflow: TextOverflow.ellipsis),
+                          ],
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      statusText,
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: statusColor),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-                // Big connected device count + plain-language explanation
-                Text(
-                  state.isConnected || profile.isDemo ? '${state.onlineCount}' : s.unavailable,
-                  style: const TextStyle(
-                    fontSize: 44,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.textPrimary,
-                    height: 1.0,
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Container(width: 8, height: 8,
+                              decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle)),
+                          const SizedBox(width: 6),
+                          Text(statusText,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Colors.white)),
+                        ]),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  s.connectedDevices,
-                  style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  s.connectedDevicesHint,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      _HeroStat(
+                        icon: Icons.devices_rounded,
+                        value: state.isConnected || profile.isDemo ? '${state.onlineCount}' : '—',
+                        label: s.connectedDevices,
+                      ),
+                      _HeroStat(
+                        icon: Icons.speed_rounded,
+                        value: state.lastSpeedTest?.downloadMbps != null
+                            ? '${state.lastSpeedTest!.downloadMbps!.toStringAsFixed(0)} Mbps' : '—',
+                        label: isAr ? 'سرعة التنزيل' : 'Download',
+                      ),
+                      _HeroStat(
+                        icon: Icons.network_ping_rounded,
+                        value: state.lastSpeedTest?.pingMs != null
+                            ? '${state.lastSpeedTest!.pingMs} ms' : '—',
+                        label: isAr ? 'البنج' : 'Ping',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // Pastel feature tiles
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Row(
+              children: [
+                _FeatureTile(icon: Icons.radar_rounded, color: AppColors.pastelBlue,
+                    iconColor: AppColors.gradientMid,
+                    label: isAr ? 'تحليل القنوات' : 'Analyzer',
+                    onTap: () => widget.onNavigate?.call(1)),
+                _FeatureTile(icon: Icons.speed_rounded, color: AppColors.pastelViolet,
+                    iconColor: AppColors.gradientEnd,
+                    label: isAr ? 'قياس السرعة' : 'Speed test',
+                    onTap: () => widget.onNavigate?.call(3)),
+                _FeatureTile(icon: Icons.qr_code_2_rounded, color: AppColors.pastelPink,
+                    iconColor: const Color(0xFFDB2777),
+                    label: isAr ? 'مشاركة QR' : 'QR share',
+                    onTap: () => widget.onNavigate?.call(1)),
+                _FeatureTile(icon: Icons.schedule_rounded, color: AppColors.pastelAmber,
+                    iconColor: const Color(0xFFD97706),
+                    label: isAr ? 'جدولة القطع' : 'Schedule',
+                    onTap: () => setState(() => _filter = 'all')),
               ],
             ),
           ),
 
           // Dashboard counts (restored from v1): online / blocked / unknown
-          Container(
-            color: AppColors.surface,
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
             child: Row(
               children: [
                 _CountChip(label: s.filterOnline, count: state.onlineCount, color: AppColors.success,
@@ -209,7 +256,12 @@ class _HomeDevicesScreenState extends State<HomeDevicesScreen> {
             )
           else
             Container(
-              color: AppColors.surface,
+              margin: const EdgeInsets.symmetric(horizontal: 20),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: AppColors.border),
+              ),
               child: Column(
                 children: [
                   for (var i = 0; i < _filteredDevices.length; i++) ...[
@@ -245,6 +297,66 @@ class _HomeDevicesScreenState extends State<HomeDevicesScreen> {
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (_) => _DeviceSpeedAndBlockSheet(device: device, state: state),
+    );
+  }
+}
+
+class _HeroStat extends StatelessWidget {
+  final IconData icon;
+  final String value;
+  final String label;
+  const _HeroStat({required this.icon, required this.value, required this.label});
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Container(
+        margin: const EdgeInsetsDirectional.only(end: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, color: Colors.white, size: 18),
+          const SizedBox(height: 4),
+          Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white)),
+          Text(label, style: TextStyle(fontSize: 11.5, color: Colors.white.withValues(alpha: 0.85)),
+              maxLines: 1, overflow: TextOverflow.ellipsis),
+        ]),
+      ),
+    );
+  }
+}
+
+class _FeatureTile extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final Color iconColor;
+  final String label;
+  final VoidCallback onTap;
+  const _FeatureTile({required this.icon, required this.color, required this.iconColor,
+      required this.label, required this.onTap});
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsetsDirectional.only(end: 8),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(20),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 6),
+            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(20)),
+            child: Column(children: [
+              Icon(icon, color: iconColor, size: 26),
+              const SizedBox(height: 8),
+              Text(label, textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+                  maxLines: 2, overflow: TextOverflow.ellipsis),
+            ]),
+          ),
+        ),
+      ),
     );
   }
 }

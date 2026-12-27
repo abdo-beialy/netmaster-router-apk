@@ -416,7 +416,7 @@ Color _curveColor(int index, bool isCurrent) {
     Color(0xFFEA580C), // warm orange
     Color(0xFFDC2626), // red
     Color(0xFF7C3AED), // violet
-    Color(0xFF0D9488), // teal
+    Color(0xFF2563EB), // blue
     Color(0xFFD97706), // amber
     Color(0xFFDB2777), // pink
   ];
