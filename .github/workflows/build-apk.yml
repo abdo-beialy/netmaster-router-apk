@@ -2,12 +2,15 @@ name: Build & Publish NetMaster APK
 
 on:
   push:
-    # main publishes to users; other branches only build a test APK artifact.
-    branches: [ main, 'claude/**' ]
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# One build at a time, so an older one can never overwrite a newer release.
+concurrency:
+  group: release
 
 jobs:
   build-apk:
@@ -22,6 +25,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -48,7 +52,13 @@ jobs:
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: netbig
-        run: flutter build apk --release
+        # Library servers sometimes refuse downloads for a minute (HTTP 429).
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --release && exit 0
+            [ "$attempt" = 3 ] || sleep $((attempt * 60))
+          done
+          exit 1
 
       - name: Prepare APK filename
         run: |
