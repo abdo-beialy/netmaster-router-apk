@@ -63,7 +63,10 @@ jobs:
       - name: Prepare APK filename
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/NetBig-latest.apk
+          APP_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/NetBig-$APP_VER.apk"
+          # Installed versions update themselves through this fixed name.
+          cp "dist/NetBig-$APP_VER.apk" dist/NetBig-latest.apk
           # Old links and old app versions still ask for the previous name.
           cp dist/NetBig-latest.apk dist/NetMaster-latest.apk
 
@@ -71,7 +74,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NetBig-APK
-          path: dist/NetBig-latest.apk
+          path: dist/NetBig-[0-9]*.apk
 
       - name: Publish / Update Latest GitHub Release
         if: github.ref == 'refs/heads/main'
@@ -81,12 +84,16 @@ jobs:
           APP_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
           COMMIT_SHORT=$(git rev-parse --short HEAD)
           DATE_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
-          NOTES="Automatic release build **v$APP_VER** from commit \`$COMMIT_SHORT\` ($DATE_UTC). Download **NetBig-latest.apk** directly to your Android phone."
+          NOTES="Automatic release build **v$APP_VER** from commit \`$COMMIT_SHORT\` ($DATE_UTC). Download **NetBig-$APP_VER.apk** directly to your Android phone."
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest dist/NetBig-latest.apk dist/NetMaster-latest.apk --clobber
+            gh release upload latest "dist/NetBig-$APP_VER.apk" dist/NetBig-latest.apk dist/NetMaster-latest.apk --clobber
+            # Only the current version keeps a numbered file.
+            gh release view latest --json assets --jq '.assets[].name' |
+              grep -E '^NetBig-[0-9]+\.[0-9]+\.[0-9]+\.apk$' | grep -vFx "NetBig-$APP_VER.apk" |
+              while read -r old; do gh release delete-asset latest "$old" --yes; done || true
             gh release edit latest --title "NetBig v$APP_VER ($COMMIT_SHORT)" --notes "$NOTES"
           else
-            gh release create latest dist/NetBig-latest.apk dist/NetMaster-latest.apk \
+            gh release create latest "dist/NetBig-$APP_VER.apk" dist/NetBig-latest.apk dist/NetMaster-latest.apk \
               --title "NetBig v$APP_VER ($COMMIT_SHORT)" \
               --notes "$NOTES"
           fi

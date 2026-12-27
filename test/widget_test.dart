@@ -183,8 +183,8 @@ void main() {
   });
 
   test('Update fallback version matches pubspec release (no update loop)', () {
-    expect(AppUpdateService.currentVersion, '1.2.1');
-    expect(AppUpdateService.isNewerVersion('1.2.1', AppUpdateService.currentVersion), isFalse);
+    expect(AppUpdateService.currentVersion, '1.2.2');
+    expect(AppUpdateService.isNewerVersion('1.2.2', AppUpdateService.currentVersion), isFalse);
   });
 
   test('DZS wifi parser reads Broadcom JS vars and JSON', () {
@@ -262,6 +262,20 @@ void main() {
     // Tabs are built when first opened.
     expect(find.byType(NavigationBar), findsOneWidget);
     state.dispose();
+    await tester.pump(const Duration(hours: 1));
+  });
+
+  testWidgets('the first screen appears once saved settings are read', (tester) async {
+    // Same order as main(): draw first, load after.
+    SharedPreferences.setMockInitialValues({});
+    final state = AppState();
+    await tester.pumpWidget(NetBigApp(state: state));
+    expect(state.isReady, isFalse);
+    await tester.runAsync(state.init);
+    await tester.pump();
+    expect(find.byType(FilledButton), findsWidgets);
+    state.dispose();
+    await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(hours: 1));
   });
 }

@@ -31,13 +31,15 @@ class NetBigApp extends StatefulWidget {
 /// changes is drawn by the open tab alone.
 class _NetBigAppState extends State<NetBigApp> {
   AppState get state => widget.state;
-  late var _seen = _look();
+  late (bool, bool, bool, ThemeMode) _seen;
 
   (bool, bool, bool, ThemeMode) _look() => (state.isReady, state.hasProfiles, state.isArabic, state.themeMode);
 
   @override
   void initState() {
     super.initState();
+    // Read now, not on the first change, or that change goes unnoticed.
+    _seen = _look();
     state.addListener(_onChange);
   }
 
