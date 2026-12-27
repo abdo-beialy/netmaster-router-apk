@@ -80,3 +80,21 @@ jobs:
               --title "NetBig v$APP_VER ($COMMIT_SHORT)" \
               --notes "$NOTES"
           fi
+
+      # Fixed download link for trying a branch build. It is a prerelease under
+      # its own tag, so the app's updater (tag "latest") never offers it.
+      - name: Publish test build
+        if: startsWith(github.ref, 'refs/heads/claude/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APP_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          TITLE="NetBig v$APP_VER test build ($(git rev-parse --short HEAD))"
+          cp dist/NetBig-latest.apk dist/NetBig-test.apk
+          if gh release view test >/dev/null 2>&1; then
+            gh release upload test dist/NetBig-test.apk --clobber
+            gh release edit test --title "$TITLE" --prerelease
+          else
+            gh release create test dist/NetBig-test.apk --prerelease --target "$GITHUB_SHA" \
+              --title "$TITLE" --notes "Test build, not yet tried on real routers."
+          fi
