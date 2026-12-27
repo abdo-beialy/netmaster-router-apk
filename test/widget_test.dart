@@ -168,8 +168,8 @@ void main() {
   });
 
   test('Router types expose real photos and channel-switch support', () {
-    expect(RouterType.huaweiEg8145v5Ftth.imageAsset, isNotNull);
-    expect(RouterType.dzsZnidFtth.imageAsset, isNotNull);
+    expect(RouterType.huaweiEg8145v5Ftth.imageBytes, isNotNull);
+    expect(RouterType.dzsZnidFtth.imageBytes, isNotNull);
     expect(RouterType.dzsZnidFtth.supportsChannelSwitch, isTrue);
     expect(RouterType.genericLan.supportsChannelSwitch, isFalse);
   });
