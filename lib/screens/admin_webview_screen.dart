@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../models/router_models.dart';
+import '../services/dzs_driver.dart';
 import '../services/router_http.dart';
 import '../services/router_survey.dart';
 import '../theme/app_theme.dart';
@@ -37,6 +38,8 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
   /// Pages read so far while learning the router, null when not running.
   int? _learned;
   Timer? _learnLimit;
+
+  bool get _oneSession => widget.profile.type == RouterType.dzsZnidFtth;
 
   String get _host => widget.profile.gatewayIp;
   String t(String ar, String en) => widget.isArabic ? ar : en;
@@ -88,6 +91,11 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
   void dispose() {
     _blankCheck?.cancel();
     _learnLimit?.cancel();
+    if (_oneSession) {
+      // Hand the router's only session back to the app.
+      unawaited(_web.loadRequest(Uri.parse('$_scheme://$_host/stclogout.cmd')).catchError((_) {}));
+      Timer(const Duration(seconds: 2), DzsZnidFtthDriver.takeBackSession);
+    }
     super.dispose();
   }
 
@@ -106,6 +114,10 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
       _loading = true;
       _problem = null;
     });
+    if (_oneSession) {
+      await DzsZnidFtthDriver.lendSession();
+      if (!mounted) return DzsZnidFtthDriver.takeBackSession();
+    }
     if (scheme == null) {
       final http = RouterHttpClient(timeout: const Duration(seconds: 4));
       try {
@@ -201,7 +213,7 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
     if (report is! String) return;
     _learnLimit?.cancel();
     setState(() => _learned = null);
-    var full = 'NetBig router report 2 (${widget.profile.type.name}, $_scheme)\n'
+    var full = 'NetBig router report 3 (${widget.profile.type.name}, $_scheme)\n'
         'Page asked for HTTP login: $_sentLogin\nBefore login:\n$_factsBefore\nAfter login:\n$_factsAfter\n$report';
     final secret = widget.profile.password;
     if (secret.length > 3) {

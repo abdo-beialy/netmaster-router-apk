@@ -142,10 +142,12 @@ class _DeviceScreenState extends State<DeviceScreen> {
                           t('الراوتر ده مفيهوش تحديد سرعة لكل جهاز من التطبيق.',
                               'This router has no per-device speed limit from the app.'),
                           style: context.text.bodySmall),
-                    const SizedBox(height: 8),
-                    _limitSlider(t('التحميل', 'Download'), _down, caps.supportsPerDeviceSpeedLimit, (v) => setState(() => _down = v)),
-                    _limitSlider(t('الرفع', 'Upload'), _up, caps.supportsPerDeviceSpeedLimit, (v) => setState(() => _up = v)),
-                    if (limitsChanged) ...[
+                    if (caps.supportsPerDeviceSpeedLimit) ...[
+                      const SizedBox(height: 8),
+                      _limitSlider(t('التحميل', 'Download'), _down, true, (v) => setState(() => _down = v)),
+                      _limitSlider(t('الرفع', 'Upload'), _up, true, (v) => setState(() => _up = v)),
+                    ],
+                    if (limitsChanged && caps.supportsPerDeviceSpeedLimit) ...[
                       const SizedBox(height: 8),
                       SizedBox(
                         width: double.infinity,

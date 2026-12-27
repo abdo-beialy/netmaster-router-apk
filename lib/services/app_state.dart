@@ -770,6 +770,10 @@ class AppState extends ChangeNotifier {
         await prefs.setString('$_kBlocksPrefix$id', jsonEncode(latest));
       }
     } finally {
+      // The process may end right after this, so the session is closed first.
+      try {
+        await driver.signOut().timeout(const Duration(seconds: 5));
+      } catch (_) {}
       driver.dispose();
     }
     return done;

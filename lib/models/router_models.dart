@@ -48,7 +48,6 @@ extension RouterTypeMeta on RouterType {
 
   bool get supportsChannelSwitch =>
       this == RouterType.huaweiEg8145v5Ftth ||
-      this == RouterType.dzsZnidFtth ||
       this == RouterType.zteVdsl ||
       this == RouterType.huawei5gHilink ||
       this == RouterType.zte5gCpe;
@@ -105,12 +104,23 @@ extension RouterTypeMeta on RouterType {
   RouterCapabilities get capabilities {
     switch (this) {
       case RouterType.huaweiEg8145v5Ftth:
-      case RouterType.dzsZnidFtth:
         return const RouterCapabilities(
           supportsPerDeviceSpeedLimit: true,
           supportsBlockDevice: true,
           supportsWifiControl: true,
           supportsGuestWifi: true,
+          supportsLineStats: true,
+          supportsSms: false,
+          supportsReboot: true,
+          lineType: 'FTTH',
+        );
+      case RouterType.dzsZnidFtth:
+        // Speed limits are per port on this router, not per device.
+        return const RouterCapabilities(
+          supportsPerDeviceSpeedLimit: false,
+          supportsBlockDevice: true,
+          supportsWifiControl: false,
+          supportsGuestWifi: false,
           supportsLineStats: true,
           supportsSms: false,
           supportsReboot: true,

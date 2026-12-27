@@ -41,7 +41,8 @@ class RouterSurvey {
 (async () => {
   const say = (o) => window.NetBigSurvey.postMessage(JSON.stringify(o));
   // Pages whose code is needed, most needed first.
-  const want = [/logged_?off|login|logon|index/i, /station|zhnwlcfg|wlcfg|wlsec|macflt|macfilter|dhcp|arpview|macview/i,
+  const want = [/zhnwlcfg|zhnwladv|zhnwlsecurity|fwaccessrules|urlfilter|dnsclient|fiberstatus|ratelimit|util\.js/i,
+    /logged_?off|login|logon|index/i, /station|zhnwlcfg|wlcfg|wlsec|macflt|macfilter|dhcp|arpview|macview/i,
     /wireless|wlan|wifi|wl|security|parent|access|tod|sched|guest|rate|limit|qos|filter|firewall/i, /status|system|button|fiber|gpon|lan/i];
   const rank = (k) => { const i = want.findIndex((re) => re.test(k)); return i < 0 ? want.length : i; };
   const never = /log_?out|reboot|restart|reset|restore|default|upgrade|update|upload|delete|remove|factory|backup|\.min\.js/i;
@@ -81,6 +82,8 @@ class RouterSurvey {
   const mask = (text) => {
     const literal = (m, q, s, at, whole) => {
       if (/^[\w&?.\/=\-:]*\.(cmd|cgi|html?|asp|js|wl|tod)\b/i.test(s)) return q + clean(s) + q;
+      // Field names are what the app has to learn; only values are secret.
+      if (/^[&?]?\w{1,40}=[^&]+(&|$)/.test(s)) return q + s.replace(/=([^&]*)/g, (_, v) => '=' + shape(v)) + q;
       if (/^[&?]?\w{1,40}=$/.test(s) || s.length < 2) return m.length > 3 ? m : q + shape(s) + q;
       const before = whole.slice(Math.max(0, at - 60), at);
       const test = /([\w.\[\]]+)\s*[!=]==?\s*$/.exec(before);
@@ -126,9 +129,15 @@ class RouterSurvey {
       const head = clean(p.key) + ' ' + r.status + ' ' + t.length;
       if (r.ok && t.trim() && rank(p.key) < want.length) {
         const body = /\.js$/i.test(p.key) ? mask('<script>' + t + '</script>') : mask(t);
+        const page = p.key.split('?')[0];
         // The same page for another radio adds nothing new.
-        if (code.some((c) => c.body === body)) other.push(head + ' same');
-        else code.push({ rank: rank(p.key), body, text: '=== ' + head + '\n' + body.slice(0, 7000) });
+        if (code.some((c) => c.page === page)) other.push(head + ' same');
+        else {
+          // Long pages end with what matters: the code that saves, and the form.
+          const save = body.search(/function (btnApply|encode_64)/);
+          code.push({ rank: rank(p.key), page, text: '=== ' + head + '\n' +
+            (body.length > 9000 && save > 0 ? body.slice(0, 1500) + '\n...\n' + body.slice(save, save + 9000) : body.slice(0, 9000)) });
+        }
       } else other.push(head);
     } catch (e) {
       other.push(clean(p.key) + ' failed');

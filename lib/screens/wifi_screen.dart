@@ -222,7 +222,17 @@ class _WifiFormState extends State<_WifiForm> {
         _band('\u20665 GHz\u2069', _ssid5, _pass5, _on5, (v) => setState(() => _on5 = v)),
       ],
       const SizedBox(height: 16),
-      FilledButton(
+      if (!state.capabilities.supportsWifiControl) ...[
+        Text(t('راوترك بيغيّر الاسم والباسورد من صفحته بس.', 'Your router changes the name and password from its own page only.'),
+            style: context.text.bodySmall),
+        const SizedBox(height: 10),
+        if (profile != null)
+          FilledButton(
+            onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => AdminWebViewScreen(profile: profile, isArabic: state.isArabic))),
+            child: Text(t('افتح صفحة الراوتر', 'Open router page')),
+          ),
+      ] else FilledButton(
         onPressed: _saving ? null : _save,
         child: Text(_saving ? t('بيتحفظ وبنتأكد…', 'Saving and checking…') : t('احفظ على الراوتر', 'Save to router')),
       ),
@@ -239,21 +249,23 @@ class _WifiFormState extends State<_WifiForm> {
   Widget _band(String title, TextEditingController ssid, TextEditingController pass, bool on, ValueChanged<bool> onToggle,
       {bool? hidden}) {
     final t = state.t;
+    final editable = state.capabilities.supportsWifiControl;
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
           Expanded(child: Text(title, style: context.text.titleMedium)),
-          Switch(value: on, onChanged: onToggle),
+          Switch(value: on, onChanged: editable ? onToggle : null),
         ]),
         const SizedBox(height: 10),
-        TextField(controller: ssid, decoration: InputDecoration(labelText: t('اسم الشبكة', 'Network name'))),
+        TextField(controller: ssid, readOnly: !editable, decoration: InputDecoration(labelText: t('اسم الشبكة', 'Network name'))),
         const SizedBox(height: 12),
         TextField(
           controller: pass,
+          readOnly: !editable,
           obscureText: !_show,
           decoration: InputDecoration(
             labelText: t('الباسورد', 'Password'),
-            helperText: pass.text.isEmpty ? t('سيبه فاضي عشان ميتغيرش', 'Leave empty to keep the current one') : null,
+            helperText: editable && pass.text.isEmpty ? t('سيبه فاضي عشان ميتغيرش', 'Leave empty to keep the current one') : null,
             suffixIcon: IconButton(
               tooltip: t('إظهار الباسورد', 'Show password'),
               icon: Icon(_show ? Icons.visibility_off_outlined : Icons.visibility_outlined),
@@ -266,7 +278,7 @@ class _WifiFormState extends State<_WifiForm> {
             padding: const EdgeInsets.only(top: 8),
             child: Row(children: [
               Expanded(child: Text(t('إخفاء اسم الشبكة', 'Hide network name'), style: context.text.bodyMedium)),
-              Switch(value: _hidden, onChanged: (v) => setState(() => _hidden = v)),
+              Switch(value: _hidden, onChanged: editable ? (v) => setState(() => _hidden = v) : null),
             ]),
           ),
         if (ssid.text.isNotEmpty && pass.text.isNotEmpty) ...[

@@ -6,6 +6,7 @@ import 'package:netmaster_router/services/app_state.dart';
 import 'package:netmaster_router/services/device_naming.dart';
 import 'package:netmaster_router/services/gateway_detector.dart';
 import 'package:netmaster_router/services/oui_lookup.dart';
+import 'package:netmaster_router/services/dzs_driver.dart';
 import 'package:netmaster_router/services/router_driver.dart';
 import 'package:netmaster_router/services/router_http.dart';
 import 'package:netmaster_router/services/router_qr_parser.dart';
@@ -173,7 +174,7 @@ void main() {
   test('Router types expose real photos and channel-switch support', () {
     expect(RouterType.huaweiEg8145v5Ftth.imageBytes, isNotNull);
     expect(RouterType.dzsZnidFtth.imageBytes, isNotNull);
-    expect(RouterType.dzsZnidFtth.supportsChannelSwitch, isTrue);
+    expect(RouterType.dzsZnidFtth.supportsChannelSwitch, isFalse);
     expect(RouterType.genericLan.supportsChannelSwitch, isFalse);
   });
 
@@ -183,29 +184,8 @@ void main() {
   });
 
   test('Update fallback version matches pubspec release (no update loop)', () {
-    expect(AppUpdateService.currentVersion, '1.2.2');
-    expect(AppUpdateService.isNewerVersion('1.2.2', AppUpdateService.currentVersion), isFalse);
-  });
-
-  test('DZS wifi parser reads Broadcom JS vars and JSON', () {
-    final a = DzsZnidFtthDriver.parseWifiBody(
-        "var wlSsid='Beialy'; var wlWpaPsk='secret123'; var wlSsid='Beialy-5G';");
-    expect(a?.ssid24, 'Beialy');
-    expect(a?.password24, 'secret123');
-    final b = DzsZnidFtthDriver.parseWifiBody(
-        '{"ssid":"HomeNet","wifiPassword":"pass1234"}');
-    expect(b?.ssid24, 'HomeNet');
-    expect(b?.password24, 'pass1234');
-    expect(DzsZnidFtthDriver.parseWifiBody('<html>login password</html>'), isNull);
-  });
-
-  test('DZS DHCP parser keeps real hostname with IP/MAC', () {
-    final list = DzsZnidFtthDriver.parseDhcpBody(
-        '<tr><td>iPhone-Abd</td><td>192.168.100.4</td><td>AA:BB:CC:DD:EE:FF</td></tr>'
-        '<tr><td>LivingRoomTV</td><td>192.168.100.9</td><td>11:22:33:44:55:66</td></tr>');
-    expect(list.length, 2);
-    expect(list.first.hostname, 'iPhone-Abd');
-    expect(list.last.hostname, 'LivingRoomTV');
+    expect(AppUpdateService.currentVersion, '1.3.0');
+    expect(AppUpdateService.isNewerVersion('1.3.0', AppUpdateService.currentVersion), isFalse);
   });
 
   test('Device naming Arabic fallback, never Connected Device', () {

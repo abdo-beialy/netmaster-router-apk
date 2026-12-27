@@ -1,0 +1,593 @@
+import 'dart:async';
+import 'dart:convert';
+
+import '../models/router_models.dart';
+import 'device_naming.dart';
+import 'oui_lookup.dart';
+import 'router_driver.dart';
+import 'router_http.dart';
+
+/// Reads the address a router page would open from the page's own script, so
+/// commands carry exactly the fields and the key this firmware expects.
+class PageScript {
+  /// The code between the braces of `function name(...) {...}`.
+  static String? functionBody(String page, String name) {
+    final start = RegExp('function\\s+$name\\s*\\([^)]*\\)\\s*\\{').firstMatch(page);
+    if (start == null) return null;
+    var depth = 1;
+    String? quote;
+    for (var i = start.end; i < page.length; i++) {
+      final ch = page[i];
+      if (quote != null) {
+        if (ch == r'\') {
+          i++;
+        } else if (ch == quote) {
+          quote = null;
+        }
+      } else if (ch == '"' || ch == "'") {
+        quote = ch;
+      } else if (ch == '{') {
+        depth++;
+      } else if (ch == '}' && --depth == 0) {
+        return page.substring(start.end, i);
+      }
+    }
+    return null;
+  }
+
+  /// Joins every `loc = ...` and `loc += ...` of [function]. [value] answers
+  /// for the parts that are not plain text; when it does not know one, there
+  /// is no command. Texts refused by [keep] are left out.
+  static String? command(String page, String function,
+      {String? Function(String expression)? value, bool Function(String text)? keep}) {
+    final body = functionBody(page, function);
+    if (body == null) return null;
+    final term = RegExp(r'''\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|([\w.\[\]()]+))''');
+    final more = RegExp(r'\s*\+(?!=)');
+    var loc = '';
+    for (final m in RegExp(r'\bloc\s*(\+?)=(?!=)').allMatches(body)) {
+      if (m.group(1)!.isEmpty) loc = '';
+      var at = m.end;
+      while (true) {
+        final t = term.matchAsPrefix(body, at);
+        if (t == null) return null;
+        final text = t.group(1) ?? t.group(2);
+        if (text != null) {
+          if (keep == null || keep(text)) loc += text;
+        } else {
+          final v = value?.call(t.group(3)!);
+          if (v == null) return null;
+          loc += v;
+        }
+        final plus = more.matchAsPrefix(body, t.end);
+        if (plus == null) break;
+        at = plus.end;
+      }
+    }
+    return loc.isEmpty ? null : loc.replaceAll(' ', '%20');
+  }
+
+  /// Pages print `if ('0' == '0') { alert(...); return; }` when the router
+  /// will not take the command now, for example because the radio is off.
+  static bool refuses(String page, String function) =>
+      RegExp(r'''if\s*\(\s*'([^']*)'\s*==\s*'([^']*)'\s*\)\s*\{\s*alert''')
+          .allMatches(functionBody(page, function) ?? '')
+          .any((m) => m.group(1) == m.group(2));
+
+  static String? variable(String page, String name) {
+    final m = RegExp('\\bvar\\s+$name\\s*=\\s*(?:\'((?:\\\\.|[^\'\\\\])*)\'|"((?:\\\\.|[^"\\\\])*)")').firstMatch(page);
+    return m == null ? null : _text(m);
+  }
+
+  static String _text(RegExpMatch m) =>
+      unescapeJs(m.group(1) ?? m.group(2)!).replaceAllMapped(RegExp(r'\\(.)'), (e) => e.group(1)!);
+}
+
+/// The Wi-Fi block list of one network (`wl0`, `wl1`, `wl0_1`...).
+class MacFilterPage {
+  final String page;
+  final String? network;
+  final List<String> networks;
+
+  /// `disabled`, `allow` or `deny`.
+  final String? mode;
+  final Set<String> macs;
+
+  const MacFilterPage._(this.page, this.network, this.networks, this.mode, this.macs);
+
+  static MacFilterPage? parse(String page) {
+    if (!page.contains('wlFltMacMode')) return null;
+    final mode = RegExp(r'''if\s*\(\s*'(\w*)'\s*==\s*'\w+'\s*\)\s*\{?\s*wlFltMacMode''').firstMatch(page)?.group(1);
+    return MacFilterPage._(
+      page,
+      RegExp(r'''setSelect\(\s*wlSsidIdx\s*,\s*['"](\w+)['"]''').firstMatch(page)?.group(1),
+      RegExp(r'''<option[^>]*value\s*=\s*['"]?(wl\d(?:_\d)?)\b''', caseSensitive: false)
+          .allMatches(page)
+          .map((m) => m.group(1)!)
+          .toSet()
+          .toList(),
+      mode?.toLowerCase(),
+      extractMacs(page),
+    );
+  }
+
+  String? _key(String expression) =>
+      expression == 'sessionKey' ? DzsZnidFtthDriver.sessionKeyOf(page) : null;
+
+  String? open(String network) {
+    final loc = PageScript.command(page, 'pageRefresh', value: _key);
+    return loc == null ? null : '$loc&wlSsidIdx=$network';
+  }
+
+  String? add(String mac) => PageScript.command(page, 'addClick',
+      value: (e) => e.startsWith('wlFltMacAddr') ? normalizeMac(mac) : _key(e));
+
+  String? remove(String mac) {
+    final row = page
+        .split(RegExp('<tr', caseSensitive: false))
+        .where((r) => extractMacs(r).contains(normalizeMac(mac)))
+        .firstOrNull;
+    final tick = RegExp(r'<input[^>]*\brml\b[^>]*>', caseSensitive: false).firstMatch(row ?? '')?.group(0) ?? '';
+    final v = RegExp(r'''value\s*=\s*(?:'([^']*)'|"([^"]*)"|([^\s>]+))''').firstMatch(tick);
+    final id = v?.group(1) ?? v?.group(2) ?? v?.group(3) ?? mac;
+    // The page itself writes a list with commas once there is more than one.
+    return PageScript.command(page, 'removeClick',
+        value: (e) => e == 'lst' ? (macs.length > 1 ? '$id, ' : id) : _key(e));
+  }
+
+  /// Turns the list into "everyone except these".
+  String? denyListed() {
+    final loc = PageScript.command(page, 'modeClick',
+        value: _key, keep: (text) => !RegExp(r'=(disabled?|allow)$', caseSensitive: false).hasMatch(text));
+    return loc != null && RegExp(r'=deny\b', caseSensitive: false).hasMatch(loc) ? loc : null;
+  }
+}
+
+/// DZS ZNID fiber routers, written from the real pages of the
+/// ZNID-GPON-2428B1 that STC installs. It allows one session at a time, so
+/// requests run one by one and the session is given back when idle.
+class DzsZnidFtthDriver extends RouterDriver {
+  final RouterHttpClient _http = RouterHttpClient();
+  String _scheme = 'https';
+  String? _digest;
+  bool _basic = false, _signedIn = false, _closed = false;
+  String _loginResult = '';
+  Timer? _idle;
+
+  DzsZnidFtthDriver(super.profile);
+
+  // ---- one request at a time, for every driver object of the app ----
+
+  static Future<void> _queue = Future.value();
+  static DzsZnidFtthDriver? _live;
+  static Completer<void>? _lent;
+
+  Future<T> _alone<T>(Future<T> Function() job) {
+    final turn = _queue.then((_) async {
+      await _lent?.future;
+      _idle?.cancel();
+      try {
+        return await job();
+      } finally {
+        if (_signedIn && !_closed) _idle = Timer(const Duration(seconds: 30), signOut);
+      }
+    });
+    _queue = turn.then((_) {}, onError: (_) {});
+    return turn;
+  }
+
+  /// Leaves the router free while its own page is open inside the app.
+  static Future<void> lendSession() async {
+    if (_lent != null) return;
+    await _live?.signOut();
+    _lent ??= Completer<void>();
+  }
+
+  static void takeBackSession() {
+    _lent?.complete();
+    _lent = null;
+  }
+
+  @override
+  Future<void> signOut() => _alone(() async {
+        if (!_signedIn) return;
+        _signedIn = false;
+        if (_live == this) _live = null;
+        try {
+          await _raw('/stclogout.cmd');
+        } catch (_) {}
+        _http.clearCookies();
+      });
+
+  @override
+  void dispose() {
+    _closed = true;
+    _idle?.cancel();
+    signOut().whenComplete(_http.close);
+  }
+
+  // ---- pages ----
+
+  Uri _uri(String path) => Uri.parse('$_scheme://${profile.gatewayIp}${path.startsWith('/') ? path : '/$path'}');
+
+  Map<String, String> _headers(String method, String path) {
+    final referer = {'Referer': '${_uri('/')}'};
+    if (_digest != null) {
+      final auth = RouterHttpClient.buildDigestAuthHeader(
+          wwwAuthenticate: _digest!, username: profile.username, password: profile.password, method: method, uriPath: path);
+      if (auth != null) return {...referer, 'Authorization': auth};
+    }
+    if (_basic) {
+      return {
+        ...referer,
+        'Authorization': 'Basic ${base64Encode(utf8.encode('${profile.username}:${profile.password}'))}',
+      };
+    }
+    return referer;
+  }
+
+  Future<RouterHttpResponse> _raw(String path) => _http.get(_uri(path), headers: _headers('GET', path));
+
+  static bool isSignedOut(String body) =>
+      RegExp('stcLoggedOff|stcButtonsOff|activatesession', caseSensitive: false).hasMatch(body);
+
+  /// A page behind the login; signs in again once when the session has ended.
+  Future<String> _page(String path) async {
+    for (var again = false;; again = true) {
+      if (!_signedIn && !await _signIn()) throw StateError(_loginResult);
+      final r = await _raw(path);
+      if (r.isOk && !isSignedOut(r.body)) return r.body;
+      if (r.statusCode != 401 && !isSignedOut(r.body)) throw StateError('$path HTTP ${r.statusCode}');
+      _signedIn = false;
+      if (again) throw StateError('session ended');
+    }
+  }
+
+  /// The login page sends the password through `encode_64`. The alphabet is
+  /// taken from the router's own script, in case it is not the usual one.
+  static String encodePassword(String password, String script) {
+    const usual = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    final plain = base64Encode(utf8.encode(password));
+    final own = RegExp(r'''['"]([A-Za-z0-9+/\-_.*]{64})=?['"]''')
+        .allMatches(script)
+        .map((m) => m.group(1)!)
+        .where((s) => s.split('').toSet().length == 64)
+        .firstOrNull;
+    if (own == null || own == usual) return plain;
+    return plain.split('').map((ch) => ch == '=' ? ch : own[usual.indexOf(ch)]).join();
+  }
+
+  DateTime? _refusedAt;
+
+  Future<bool> _signIn() async {
+    // Wrong logins can lock the router, so they are not repeated in a row.
+    final refused = _refusedAt;
+    if (refused != null && DateTime.now().difference(refused) < const Duration(minutes: 1)) return false;
+
+    var response = const RouterHttpResponse(statusCode: 0, body: '', headers: {});
+    if (_digest == null && !_basic) {
+      _http.clearCookies();
+      var script = '';
+      try {
+        script = (await _raw('/util.js')).body;
+      } catch (_) {}
+      const path = '/activatesession.cmd?action=logon';
+      response = await _http.post(
+        _uri(path),
+        headers: {..._headers('POST', path), 'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'userid=${Uri.encodeComponent(profile.username)}'
+            '&password=${Uri.encodeComponent(encodePassword(profile.password, script))}',
+      );
+      // Some pages hand the session over in script instead of a header.
+      for (final m in RegExp(r'''document\.cookie\s*=\s*['"]([\w-]+)=([^;'"]+)''').allMatches(response.body)) {
+        _http.setCookie(m.group(1)!, m.group(2)!);
+      }
+    }
+    bool open(RouterHttpResponse r) => r.isOk && r.body.trim().isNotEmpty && !isSignedOut(r.body);
+    var check = await _raw('/dhcpinfo.html');
+    if (!open(check)) {
+      // The browser loads this page next; the session may start there.
+      await _raw('/stcLogonMain.html');
+      check = await _raw('/dhcpinfo.html');
+    }
+    _signedIn = open(check);
+    _refusedAt = _signedIn ? null : DateTime.now();
+    if (_signedIn) _live = this;
+    final says = RegExp(r'''alert\(\s*['"]([^'"]{1,120})''').firstMatch(response.body)?.group(1);
+    final cookies = _http.cookieHeader.split(';').map((c) => c.split('=').first.trim()).where((c) => c.isNotEmpty);
+    _loginResult = _signedIn
+        ? 'Logged in ($_scheme)'
+        : 'Login refused ($_scheme, logon ${response.statusCode}/${response.body.length}, '
+            'page ${check.statusCode}/${check.body.length}, cookies ${cookies.isEmpty ? '-' : cookies.join(',')}'
+            '${says == null ? '' : ', "$says"'})';
+    return _signedIn;
+  }
+
+  @override
+  Future<DriverAuthResult> connect() => _alone(() async {
+        try {
+          _scheme = await _http.detectScheme(profile.gatewayIp);
+          final home = await _http.get(_uri('/'));
+          if (home.statusCode == 401) {
+            final ask = home.headers['www-authenticate'] ?? '';
+            ask.toLowerCase().startsWith('digest') ? _digest = ask : _basic = true;
+          }
+          final ok = await _signIn();
+          return DriverAuthResult(success: true, limited: !ok, message: _loginResult);
+        } catch (e) {
+          return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp} ($e)');
+        }
+      });
+
+  // ---- devices ----
+
+  /// Name, MAC, address and time left of everyone the router gave an address.
+  static List<({ConnectedDevice device, bool leased})> parseDhcp(String body) {
+    final out = <({ConnectedDevice device, bool leased})>[];
+    final seen = <String>{};
+    String text(String s) => unescapeXml(s.replaceAll(RegExp('<[^>]*>'), ' '))
+        .replaceAll(RegExp(r'&nbsp;?|\s+'), ' ')
+        .trim();
+    for (final row in body.split(RegExp('<tr', caseSensitive: false))) {
+      final cells = row.split(RegExp(r'<td[^>]*>', caseSensitive: false)).skip(1).map(text).toList();
+      final at = cells.indexWhere((c) => extractMacs(c).isNotEmpty);
+      if (at < 0) continue;
+      final mac = extractMacs(cells[at]).first;
+      final ip = cells
+          .map((c) => RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(c) ? c : null)
+          .nonNulls
+          .firstOrNull;
+      if (ip == null || !seen.add(mac)) continue;
+      final host = at > 0 ? cells[at - 1] : '';
+      final left = at + 2 < cells.length ? cells[at + 2] : '';
+      final windows = cells.last.toUpperCase().startsWith('MSFT');
+      final vendor = OuiLookup.lookupVendor(mac);
+      final kind = OuiLookup.inferCategory(host, vendor);
+      out.add((
+        leased: RegExp('[1-9]').hasMatch(left),
+        device: ConnectedDevice(
+          mac: mac,
+          ip: ip,
+          hostname: DeviceNaming.isUsableName(host, ip) ? DeviceNaming.cleanName(host) : '',
+          vendor: vendor,
+          category: kind == DeviceCategory.unknown && windows ? DeviceCategory.laptop : kind,
+        ),
+      ));
+    }
+    return out;
+  }
+
+  @override
+  Future<List<ConnectedDevice>> fetchDevices() async {
+    try {
+      return await _alone(() async {
+        final leases = parseDhcp(await _page('/dhcpinfo.html'));
+        Future<Set<String>> macs(String path) async {
+          try {
+            return extractMacs(await _page(path));
+          } catch (_) {
+            return {};
+          }
+        }
+
+        final on24 = await macs('/wlstationlist.cmd?view=0&curRadio=0');
+        final on5 = await macs('/wlstationlist.cmd?view=1&curRadio=1');
+        final seen = await macs('/arpview.cmd');
+        if (leases.isEmpty) throw StateError('no devices');
+        return [
+          for (final (:device, :leased) in leases)
+            device.copyWith(
+              isOnline: leased || on24.contains(device.mac) || on5.contains(device.mac) || seen.contains(device.mac),
+              connectionType: on5.contains(device.mac)
+                  ? 'Wi-Fi 5 GHz'
+                  : on24.contains(device.mac)
+                      ? 'Wi-Fi 2.4 GHz'
+                      : null,
+            ),
+        ];
+      });
+    } catch (_) {
+      return LocalLanScanner.scanLocalSubnet(profile.gatewayIp);
+    }
+  }
+
+  // ---- block ----
+
+  static String? sessionKeyOf(String body) =>
+      RegExp(r'sessionKey\s*=\s*["\x27]?(\w+)', caseSensitive: false).firstMatch(body)?.group(1);
+
+  /// Guest networks that are switched on (`wl0_1`...); null until read.
+  Set<String>? _guests;
+
+  static Set<String> guestsOn(String page) => {
+        for (final m in RegExp(r'<input[^>]*\bwlEnbl_wl(\d)v(\d)\b[^>]*>', caseSensitive: false).allMatches(page))
+          if (RegExp(r'\bchecked\b', caseSensitive: false).hasMatch(m.group(0)!)) 'wl${m.group(1)}_${m.group(2)}',
+      };
+
+  Future<MacFilterPage> _filter(String network, [MacFilterPage? from]) async {
+    from ??= MacFilterPage.parse(await _page('/wlmacflt.cmd?action=viewAll'));
+    if (from?.network == network) return from!;
+    final link = from?.open(network);
+    final page = link == null ? null : MacFilterPage.parse(await _page(link));
+    // Acting on the wrong network's list would be worse than doing nothing.
+    if (page == null || page.network != network) throw StateError('filter of $network');
+    return page;
+  }
+
+  /// The block list of every network a device could join.
+  Future<List<MacFilterPage>> _filters() async {
+    if (_guests == null) {
+      final on = <String>{};
+      for (final radio in [0, 1]) {
+        on.addAll(guestsOn(await _page('/zhnwlcfg.cmd?curRadio=$radio')));
+      }
+      _guests = on;
+    }
+    var last = MacFilterPage.parse(await _page('/wlmacflt.cmd?action=viewAll'));
+    if (last == null) throw StateError('no filter');
+    final out = <MacFilterPage>[];
+    for (final n in last.networks.where((n) => !n.contains('_') || _guests!.contains(n))) {
+      out.add(last = await _filter(n, last));
+    }
+    if (out.isEmpty) throw StateError('no networks');
+    return out;
+  }
+
+  static Set<String> _denied(MacFilterPage f) => f.mode == 'deny' ? f.macs : const {};
+
+  @override
+  Future<Set<String>?> fetchBlockedMacs() async {
+    try {
+      return await _alone(() async {
+        final all = await _filters();
+        if (all.any((f) => f.mode == null || f.mode == 'allow')) return null;
+        return {for (final f in all) ..._denied(f)};
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Runs a command taken from a page. Wi-Fi may drop for a moment while the
+  /// router applies it, so a lost answer is asked for again.
+  Future<void> _run(String command) async {
+    for (var tries = 0;; tries++) {
+      try {
+        final body = await _page(command);
+        if (PageScript.variable(body, 'wlRefresh') == '1') {
+          final next = RegExp(r'''location\s*=\s*\\?"([^"\\]+)''').firstMatch(body)?.group(1);
+          if (next != null && next.startsWith('wlmacflt')) {
+            await Future<void>.delayed(const Duration(seconds: 1));
+            await _page(next);
+          }
+        }
+        return;
+      } on StateError {
+        rethrow;
+      } catch (_) {
+        if (tries == 2) rethrow;
+        await Future<void>.delayed(const Duration(seconds: 3));
+      }
+    }
+  }
+
+  @override
+  Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
+    mac = normalizeMac(mac);
+    var sent = false;
+    try {
+      return await _alone(() async {
+        final before = await _filters();
+        // In "allow" mode the list is the only devices let in: adding or
+        // removing there does the opposite. A switched-off list that already
+        // has names would cut those off too.
+        if (before.any((f) =>
+            f.mode == null ||
+            f.mode == 'allow' ||
+            (block && f.mode == 'disabled' && f.macs.any((m) => m != mac)))) {
+          return CommandResult.failed;
+        }
+        // Nobody can join a radio that is off, and its list cannot change.
+        final targets = [
+          for (final f in before)
+            if (!PageScript.refuses(f.page, block ? 'addClick' : 'removeClick')) f.network!,
+        ];
+        if (targets.isEmpty) return CommandResult.failed;
+
+        for (final n in targets) {
+          final f = await _filter(n);
+          if (f.macs.contains(mac) == block) continue;
+          final command = block ? f.add(mac) : f.remove(mac);
+          if (command == null) return CommandResult.unsupported;
+          sent = true;
+          await _run(command);
+        }
+        if (block) {
+          for (final n in targets) {
+            final f = await _filter(n);
+            if (f.mode == 'deny') continue;
+            final command = f.denyListed();
+            if (command == null) return CommandResult.unsupported;
+            sent = true;
+            await _run(command);
+          }
+        }
+        for (final n in targets) {
+          if (_denied(await _filter(n)).contains(mac) != block) return CommandResult.failed;
+        }
+        return CommandResult.confirmed;
+      });
+    } catch (_) {
+      return sent ? CommandResult.sent : CommandResult.failed;
+    }
+  }
+
+  // ---- the rest ----
+
+  @override
+  Future<LineStats> fetchLineStats() async {
+    try {
+      final page = await _alone(() => _page('/stcFiberStatus.html'));
+      double? dbm(String name) => double.tryParse(
+          RegExp('\\b$name\\s*=\\s*["\']?\\s*(-?\\d+(?:\\.\\d+)?)').firstMatch(page)?.group(1) ?? '');
+      return LineStats(lineType: 'FTTH', opticalRxDbm: dbm('rxLvlDbm'), opticalTxDbm: dbm('txLvlDbm'));
+    } catch (_) {
+      return const LineStats(lineType: 'FTTH');
+    }
+  }
+
+  @override
+  Future<WifiConfig> fetchWifiConfig() => _alone(() async {
+        final names = <String>[], keys = <String?>[], pages = <String>[];
+        for (final radio in [0, 1]) {
+          final page = await _page('/zhnwlcfg.cmd?curRadio=$radio');
+          final name = PageScript.variable(page, 'ssid');
+          if (name == null || name.isEmpty) break;
+          final key = PageScript.variable(await _page('/zhnwlsecurity.cmd?curRadio=$radio'), 'wpaPskKey');
+          names.add(name);
+          keys.add(key == null || key.isEmpty ? null : key);
+          pages.add(page);
+        }
+        if (names.isEmpty) return const WifiConfig(loadedFromRouter: false);
+        bool on(int i) =>
+            PageScript.variable(pages[i], 'enbl_radio') != '0' && PageScript.variable(pages[i], 'enbl') != '0';
+        final has5 = names.length > 1;
+        return WifiConfig(
+          loadedFromRouter: true,
+          ssid24: names[0],
+          password24: keys[0],
+          enabled24: on(0),
+          hidden24: PageScript.variable(pages[0], 'hide') == '1',
+          ssid5: has5 ? names[1] : null,
+          password5: has5 ? keys[1] : null,
+          enabled5: has5 && on(1),
+        );
+      });
+
+  @override
+  Future<CommandResult> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async =>
+      CommandResult.unsupported;
+
+  /// The save code of these pages is not known yet, so nothing is guessed.
+  @override
+  Future<bool> updateWifiConfig(WifiConfig current, WifiConfig next) async => false;
+
+  @override
+  Future<bool> reboot() async {
+    try {
+      return await _alone(() async {
+        final command = PageScript.command(await _page('/stcButtons.html'), 'reboot');
+        if (command == null) return false;
+        try {
+          await _raw(command);
+        } on TimeoutException {
+          // It goes down before it answers.
+        }
+        _signedIn = false;
+        return true;
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+}
