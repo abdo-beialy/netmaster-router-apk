@@ -208,7 +208,21 @@ class WifiChannelAnalyzer {
       return 0;
     }
 
-    final scores5 = channels5List.map((ch) {
+    // The router's own channel may be a wide-channel center (e.g. Ch 155
+    // for 40/80 MHz) that is not a standard 20 MHz channel in the list.
+    // It must still be scored, otherwise the analyzer always tells the
+    // user to move off a clean channel it never evaluated.
+    int? cur5Early;
+    for (final ap in aps5) {
+      if (ap.isCurrentNetwork) cur5Early ??= ap.channel;
+    }
+    final candidateChannels5 = <int>{
+      ...channels5List,
+      ?cur5Early,
+    }.toList()
+      ..sort();
+
+    final scores5 = candidateChannels5.map((ch) {
       double interference = 0;
       int overlappingCount = 0;
       for (final ap in aps5) {
