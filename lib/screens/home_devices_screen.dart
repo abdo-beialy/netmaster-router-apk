@@ -102,6 +102,14 @@ class HomeDevicesScreen extends StatelessWidget {
                 // Router name + green dot + Connected
                 Row(
                   children: [
+                    if (profile.type.imageBytes != null) ...[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.memory(profile.type.imageBytes!,
+                            width: 64, height: 52, fit: BoxFit.cover),
+                      ),
+                      const SizedBox(width: 14),
+                    ],
                     Expanded(
                       child: Text(
                         profile.name,

@@ -248,8 +248,12 @@ class HuaweiFtthDriver extends RouterDriver {
   Future<DriverAuthResult> connect() async {
     try {
       _scheme = await _http.detectScheme(profile.gatewayIp);
-      final randRes = await _http.post(_uri('/asp/GetRandCount.asp'));
-      _randToken = randRes.body.trim();
+      final front = await _http.get(_uri('/'));
+      if (front.body.contains("FailStat") && front.body.contains("'1'")) {
+        return const DriverAuthResult(
+            success: false, message: 'Login locked after bad attempts — wait a minute and retry');
+      }
+      _randToken = await _fetchToken();
       final encodedPass = base64Encode(utf8.encode(profile.password));
       final form = 'UserName=${Uri.encodeComponent(profile.username)}'
           '&PassWord=${Uri.encodeComponent(encodedPass)}'
@@ -265,9 +269,12 @@ class HuaweiFtthDriver extends RouterDriver {
       );
 
       final bodyLower = loginRes.body.toLowerCase();
+      // Real success signal on Huawei ONT firmware: a session cookie (sid=).
+      // A 200 page alone is the login form again, not a login.
+      final hasSession = _http.cookieHeader.contains('sid=');
       final ok = loginRes.isOk &&
+          hasSession &&
           !bodyLower.contains('loginfail') &&
-          !bodyLower.contains('invalid') &&
           !bodyLower.contains('password error');
       return DriverAuthResult(
         success: ok,
@@ -277,6 +284,81 @@ class HuaweiFtthDriver extends RouterDriver {
       );
     } catch (e) {
       return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp} ($e)');
+    }
+  }
+
+  Future<String> _fetchToken() async {
+    for (final path in ['/html/ssmp/common/GetRandToken.asp', '/asp/GetRandCount.asp']) {
+      try {
+        final res = await _http.post(_uri(path));
+        final t = res.body.trim();
+        if (res.isOk && t.isNotEmpty && t.length < 128) return t;
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  /// Parses `new stWlan(...)` rows using the page's own function signature,
+  /// so field order differences between firmwares do not break parsing.
+  static List<Map<String, String>> parseStWlanRows(String body) {
+    final sig = RegExp(r'function\s+stWlan\s*\(([^)]*)\)').firstMatch(body);
+    if (sig == null) return [];
+    final fields = sig.group(1)!.split(',').map((e) => e.trim()).toList();
+    final rows = <Map<String, String>>[];
+    for (final m in RegExp(r'new\s+stWlan\s*\(([^)]*)\)').allMatches(body)) {
+      final values = RegExp(r'"((?:[^"\\]|\\.)*)"')
+          .allMatches(m.group(1)!)
+          .map((v) => v.group(1)!.replaceAll(r'\x2e', '.').replaceAll(r'\x2f', '/'))
+          .toList();
+      final row = <String, String>{};
+      for (var i = 0; i < fields.length && i < values.length; i++) {
+        row[fields[i]] = values[i];
+      }
+      if (row.isNotEmpty) rows.add(row);
+    }
+    return rows;
+  }
+
+  Future<List<Map<String, String>>> _wlanRows() async {
+    for (final path in ['/html/amp/wlaninfo/wlaninfo.asp', '/html/amp/wlanbasic/WlanBasic.asp']) {
+      try {
+        final res = await _http.get(_uri(path));
+        if (!res.isOk) continue;
+        final rows = parseStWlanRows(res.body)
+            .where((r) => (r['ssid'] ?? r['SSID'] ?? '').isNotEmpty)
+            .toList();
+        if (rows.isNotEmpty) return rows;
+      } catch (_) {}
+    }
+    return [];
+  }
+
+  Map<String, String>? _rowForBand(List<Map<String, String>> rows, bool is5Ghz) {
+    for (final r in rows) {
+      final ch = int.tryParse(r['Channel'] ?? '') ?? 0;
+      if (is5Ghz ? ch > 14 : (ch >= 1 && ch <= 14)) return r;
+    }
+    return rows.isEmpty ? null : (is5Ghz && rows.length > 1 ? rows[1] : rows.first);
+  }
+
+  @override
+  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+    try {
+      final row = _rowForBand(await _wlanRows(), is5Ghz);
+      final domain = row?['domain'] ?? row?['Domain'];
+      if (domain == null || domain.isEmpty) return false;
+      _randToken = await _fetchToken();
+      final res = await _http.post(
+        _uri('/set.cgi?x=${Uri.encodeComponent(domain)}&RequestFile=html/amp/wlaninfo/wlaninfo.asp'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'x.Channel=$channel&x.AutoChannelEnable=0&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
+      );
+      if (!res.isOk) return false;
+      // Verify by re-reading: only claim success if the router reports the new channel.
+      final after = _rowForBand(await _wlanRows(), is5Ghz);
+      return int.tryParse(after?['Channel'] ?? '') == channel;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -337,17 +419,20 @@ class HuaweiFtthDriver extends RouterDriver {
     try {
       final res = await _http.get(_uri('/html/amp/wlanbasic/WlanBasic.asp'));
       if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
-      final ssidMatches = RegExp(r'new\s+stWlan\([^,]+,"([^"]+)"', caseSensitive: false).allMatches(res.body).toList();
+      final rows = parseStWlanRows(res.body);
       final pskMatches = RegExp(r'new\s+stPreSharedKey\([^,]+,"([^"]+)"', caseSensitive: false).allMatches(res.body).toList();
-      if (ssidMatches.isEmpty) return const WifiConfig(loadedFromRouter: false);
+      final row24 = _rowForBand(rows, false);
+      final row5 = rows.length > 1 ? _rowForBand(rows, true) : null;
+      final ssid24 = row24?['ssid'] ?? row24?['SSID'];
+      if (ssid24 == null || ssid24.isEmpty) return const WifiConfig(loadedFromRouter: false);
       return WifiConfig(
         loadedFromRouter: true,
-        ssid24: ssidMatches.first.group(1),
+        ssid24: ssid24,
         password24: pskMatches.isNotEmpty ? pskMatches.first.group(1) : null,
-        enabled24: true,
-        ssid5: ssidMatches.length > 1 ? ssidMatches[1].group(1) : null,
+        enabled24: (row24?['enable'] ?? '1') == '1',
+        ssid5: row5?['ssid'] ?? row5?['SSID'],
         password5: pskMatches.length > 1 ? pskMatches[1].group(1) : null,
-        enabled5: ssidMatches.length > 1,
+        enabled5: row5 != null && (row5['enable'] ?? '1') == '1',
       );
     } catch (_) {
       return const WifiConfig(loadedFromRouter: false);
@@ -389,10 +474,18 @@ class HuaweiFtthDriver extends RouterDriver {
   Future<bool> updateWifiConfig(WifiConfig config) async {
     if (config.ssid24 == null || config.password24 == null) return false;
     try {
+      final rows = await _wlanRows();
+      final row24 = _rowForBand(rows, false);
+      final domain = row24?['domain'] ?? row24?['Domain'];
+      if (domain == null || domain.isEmpty) return false;
+      _randToken = await _fetchToken();
       final res = await _http.post(
-        _uri('/html/amp/wlanbasic/set.cgi?RequestFile=html/amp/wlanbasic/WlanBasic.asp'),
+        _uri('/set.cgi?x=${Uri.encodeComponent(domain)}&RequestFile=html/amp/wlanbasic/WlanBasic.asp'),
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'y.SSID=${Uri.encodeComponent(config.ssid24!)}&k.PreSharedKey=${Uri.encodeComponent(config.password24!)}&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
+        body: 'x.SSID=${Uri.encodeComponent(config.ssid24!)}'
+            '&x.PreSharedKey=${Uri.encodeComponent(config.password24!)}'
+            '&x.Enable=${config.enabled24 ? 1 : 0}'
+            '&x.X_HW_Token=${Uri.encodeComponent(_randToken)}',
       );
       return res.isOk;
     } catch (_) {
@@ -423,6 +516,23 @@ class DzsZnidFtthDriver extends RouterDriver {
   final RouterHttpClient _http = RouterHttpClient();
   String _scheme = 'http';
   Map<String, String> _authHeaders = {};
+  String? _digestChallenge;
+
+  /// Digest nonces go stale and are bound to method+URI, so rebuild the
+  /// Authorization header for every request instead of reusing the login one.
+  Map<String, String> _headersFor(String method, String path) {
+    if (_digestChallenge != null) {
+      final digest = RouterHttpClient.buildDigestAuthHeader(
+        wwwAuthenticate: _digestChallenge!,
+        username: profile.username,
+        password: profile.password,
+        method: method,
+        uriPath: path,
+      );
+      if (digest != null) return {'Authorization': digest};
+    }
+    return _authHeaders;
+  }
 
   DzsZnidFtthDriver(super.profile);
 
@@ -455,6 +565,7 @@ class DzsZnidFtthDriver extends RouterDriver {
           if (digest != null) {
             final res = await _http.get(_uri('/'), headers: {'Authorization': digest});
             if (res.isOk) {
+              _digestChallenge = wwwAuth;
               _authHeaders = {'Authorization': digest};
               return DriverAuthResult(success: true, message: 'Connected via Digest ($_scheme)');
             }
@@ -534,7 +645,7 @@ class DzsZnidFtthDriver extends RouterDriver {
   @override
   Future<List<ConnectedDevice>> fetchDevices() async {
     try {
-      final res = await _http.get(_uri('/dhcpinfo.html'), headers: _authHeaders);
+      final res = await _http.get(_uri('/dhcpinfo.html'), headers: _headersFor('GET', '/dhcpinfo.html'));
       final macRegex = RegExp(r'([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})');
       final ipRegex = RegExp(r'\b192\.168\.\d{1,3}\.\d{1,3}\b');
       final list = <ConnectedDevice>[];
@@ -564,7 +675,7 @@ class DzsZnidFtthDriver extends RouterDriver {
   @override
   Future<LineStats> fetchLineStats() async {
     try {
-      final res = await _http.get(_uri('/gpon_status.html'), headers: _authHeaders);
+      final res = await _http.get(_uri('/gpon_status.html'), headers: _headersFor('GET', '/gpon_status.html'));
       if (!res.isOk) return const LineStats(lineType: 'FTTH');
       final rxM = RegExp(r'Rx\s*Power[^-\d]*(-?\d+\.?\d*)', caseSensitive: false).firstMatch(res.body);
       final txM = RegExp(r'Tx\s*Power[^-\d]*(-?\d+\.?\d*)', caseSensitive: false).firstMatch(res.body);
@@ -583,7 +694,7 @@ class DzsZnidFtthDriver extends RouterDriver {
   @override
   Future<WifiConfig> fetchWifiConfig() async {
     try {
-      final res = await _http.get(_uri('/wlcfg.html'), headers: _authHeaders);
+      final res = await _http.get(_uri('/wlcfg.html'), headers: _headersFor('GET', '/wlcfg.html'));
       if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
       final ssidM = RegExp(r'wlSsid\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(res.body);
       final passM = RegExp(r'wlWpaPsk\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(res.body);
@@ -604,7 +715,7 @@ class DzsZnidFtthDriver extends RouterDriver {
     try {
       final res = await _http.get(
         _uri('/wlmacflt.cmd?action=${block ? 'add' : 'remove'}&wlFltMacAddr=${Uri.encodeComponent(mac)}'),
-        headers: _authHeaders,
+        headers: _headersFor('GET', '/wlmacflt.cmd'),
       );
       return res.isOk;
     } catch (_) {
@@ -617,7 +728,7 @@ class DzsZnidFtthDriver extends RouterDriver {
     try {
       final res = await _http.post(
         _uri('/qoscls.cmd'),
-        headers: {..._authHeaders, 'Content-Type': 'application/x-www-form-urlencoded'},
+        headers: {..._headersFor('POST', '/qoscls.cmd'), 'Content-Type': 'application/x-www-form-urlencoded'},
         body: 'action=add&srcIp=$ip&rateDown=${downMbps * 1024}&rateUp=${upMbps * 1024}',
       );
       return res.isOk;
@@ -632,7 +743,7 @@ class DzsZnidFtthDriver extends RouterDriver {
     try {
       final res = await _http.post(
         _uri('/wlcfg.wl'),
-        headers: {..._authHeaders, 'Content-Type': 'application/x-www-form-urlencoded'},
+        headers: {..._headersFor('POST', '/wlcfg.wl'), 'Content-Type': 'application/x-www-form-urlencoded'},
         body: 'wlSsid=${Uri.encodeComponent(config.ssid24!)}&wlWpaPsk=${Uri.encodeComponent(config.password24!)}',
       );
       return res.isOk;
@@ -642,9 +753,34 @@ class DzsZnidFtthDriver extends RouterDriver {
   }
 
   @override
+  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+    // ZNID web UI is Broadcom-derived: wlChannel / wlNChanspec on wlBasicCfg.
+    // 5 GHz radio is usually wl1 (wlUnit=1) when present.
+    try {
+      final unit = is5Ghz ? 1 : 0;
+      final body = 'wlUnit=$unit&wlChannel=$channel&wlAutoChannel=0&wlNmode=auto';
+      for (final endpoint in ['/wlBasicCfg.wl', '/wlcfg.wl']) {
+        final res = await _http.post(
+          _uri(endpoint),
+          headers: {..._headersFor('POST', endpoint), 'Content-Type': 'application/x-www-form-urlencoded'},
+          body: body,
+        );
+        if (!res.isOk) continue;
+        final check = await _http.get(_uri('/wlcfg.html'), headers: _headersFor('GET', '/wlcfg.html'));
+        final m = RegExp(r'wlChannel\s*=\s*["\x27]?(\d+)').firstMatch(check.body);
+        if (m != null) return int.tryParse(m.group(1)!) == channel;
+        return true; // accepted, firmware does not echo channel back
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   Future<bool> reboot() async {
     try {
-      final res = await _http.get(_uri('/rebootinfo.cgi'), headers: _authHeaders);
+      final res = await _http.get(_uri('/rebootinfo.cgi'), headers: _headersFor('GET', '/rebootinfo.cgi'));
       return res.isOk;
     } catch (_) {
       return false;
@@ -807,6 +943,20 @@ class ZteVdslDriver extends RouterDriver {
         _uri('/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua'),
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: 'IF_ACTION=Apply&ESSID=${Uri.encodeComponent(config.ssid24!)}&KeyPassphrase=${Uri.encodeComponent(config.password24!)}',
+      );
+      return res.isOk;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+    try {
+      final res = await _http.post(
+        _uri('/?_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'IF_ACTION=Apply&Channel=$channel&AutoChannelEnable=0',
       );
       return res.isOk;
     } catch (_) {
@@ -1102,6 +1252,21 @@ class HuaweiHilinkDriver extends RouterDriver {
   }
 
   @override
+  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+    try {
+      await _refreshSession();
+      final res = await _http.post(
+        _uri('/api/wlan/basic-settings'),
+        headers: {'__RequestVerificationToken': _csrfToken},
+        body: '<?xml version="1.0" encoding="UTF-8"?><request><WifiChannel>$channel</WifiChannel><WifiAutoChannel>0</WifiAutoChannel></request>',
+      );
+      return res.body.contains('OK');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   Future<bool> reboot() async {
     try {
       await _refreshSession();
@@ -1257,7 +1422,40 @@ class Zte5gDriver extends RouterDriver {
   Future<bool> setDeviceSpeedLimit(String mac, String ip, int downMbps, int upMbps) async => false;
 
   @override
-  Future<bool> updateWifiConfig(WifiConfig config) async => false;
+  Future<bool> updateWifiConfig(WifiConfig config) async {
+    if (config.ssid24 == null || config.password24 == null) return false;
+    try {
+      final res = await _http.post(
+        _uri('/goform/goform_set_cmd_process'),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Referer': 'http://${profile.gatewayIp}/index.html',
+        },
+        body: 'isTest=false&goformId=SET_WIFI_INFO&ssid=${Uri.encodeComponent(config.ssid24!)}'
+            '&WPAPSK1=${Uri.encodeComponent(config.password24!)}&security_mode=WPA2PSK&cipher=1&show_qrcode_flag=0',
+      );
+      return res.isOk && res.body.contains('"result":"success"');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async {
+    try {
+      final res = await _http.post(
+        _uri('/goform/goform_set_cmd_process'),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Referer': 'http://${profile.gatewayIp}/index.html',
+        },
+        body: 'isTest=false&goformId=SET_WIFI_INFO&${is5Ghz ? 'm_channel' : 'channel'}=$channel',
+      );
+      return res.isOk && res.body.contains('"result":"success"');
+    } catch (_) {
+      return false;
+    }
+  }
 
   @override
   Future<bool> reboot() async {
@@ -1472,6 +1670,9 @@ class DemoRouterDriver extends RouterDriver {
     _wifi = config.copyWith(loadedFromRouter: true);
     return true;
   }
+
+  @override
+  Future<bool> setWifiChannel(int channel, {bool is5Ghz = false}) async => true;
 
   @override
   Future<bool> reboot() async => true;

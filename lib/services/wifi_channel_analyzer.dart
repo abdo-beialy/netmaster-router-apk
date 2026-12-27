@@ -63,7 +63,7 @@ class ChannelAnalysisReport {
 class WifiChannelAnalyzer {
   static const List<int> channels24List = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
   static const List<int> preferred24Channels = [1, 6, 11];
-  static const List<int> channels5List = [36, 40, 44, 48, 52, 56, 60, 64, 100, 116, 132, 149, 153, 157, 161, 165];
+  static const List<int> channels5List = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
 
   /// Converts Wi-Fi center frequency in MHz to standard channel number.
   static int frequencyToChannel(int freqMhz) {
@@ -240,23 +240,25 @@ class WifiChannelAnalyzer {
     final cur24Score = cur24 != null
         ? scores24.where((s) => s.channel == cur24).map((s) => s.interferenceScore).firstOrNull
         : null;
-    final best24 = (cur24 != null && cur24Score == 0)
+    final minScore24 = preferred24Channels
+        .map((c) => scores24.firstWhere((e) => e.channel == c).interferenceScore)
+        .reduce((a, b) => a < b ? a : b);
+    final best24 = (cur24 != null && cur24Score != null && cur24Score <= minScore24)
         ? cur24
         : preferred24Channels
-            .map((c) => scores24.firstWhere((s) => s.channel == c))
-            .reduce((a, b) => a.interferenceScore <= b.interferenceScore ? a : b)
+            .map((c) => scores24.firstWhere((e) => e.channel == c))
+            .firstWhere((e) => e.interferenceScore == minScore24)
             .channel;
 
-    // If current 5 GHz channel already has 0 interference, keep it!
+    // Keep the current channel when nothing is strictly cleaner: moving
+    // for an equal score only disconnects everyone for no gain.
+    final minScore5 = scores5.map((e) => e.interferenceScore).reduce((a, b) => a < b ? a : b);
     final cur5Score = cur5 != null
-        ? scores5
-            .where((s) => (s.channel - cur5!).abs() <= 2)
-            .map((s) => s.interferenceScore)
-            .fold<int>(0, (a, b) => a > b ? a : b)
+        ? scores5.where((e) => e.channel == cur5).map((e) => e.interferenceScore).firstOrNull
         : null;
-    final best5 = (cur5 != null && cur5Score == 0)
+    final best5 = (cur5 != null && cur5Score != null && cur5Score <= minScore5)
         ? cur5
-        : scores5.reduce((a, b) => a.interferenceScore <= b.interferenceScore ? a : b).channel;
+        : scores5.firstWhere((e) => e.interferenceScore == minScore5).channel;
 
     return ChannelAnalysisReport(
       networks: aps,

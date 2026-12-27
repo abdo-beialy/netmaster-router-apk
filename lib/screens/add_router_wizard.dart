@@ -395,7 +395,13 @@ class _AddRouterWizardState extends State<AddRouterWizard> {
                   ),
                   child: Row(
                     children: [
-                      RouterHardwareIllustration(type: opt.type, width: 72, height: 52),
+                      opt.type.imageBytes != null
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.memory(opt.type.imageBytes!,
+                                  width: 72, height: 56, fit: BoxFit.cover),
+                            )
+                          : RouterHardwareIllustration(type: opt.type, width: 72, height: 52),
                       const SizedBox(width: 16),
                       Expanded(
                         child: Column(

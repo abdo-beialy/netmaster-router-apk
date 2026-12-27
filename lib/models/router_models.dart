@@ -1,3 +1,7 @@
+import 'dart:typed_data';
+
+import 'router_images.dart';
+
 enum RouterType {
   huaweiEg8145v5Ftth,
   dzsZnidFtth,
@@ -30,6 +34,24 @@ extension RouterTypeMeta on RouterType {
         return 'Universal LAN Scanner + WebView';
     }
   }
+
+  Uint8List? get imageBytes {
+    switch (this) {
+      case RouterType.huaweiEg8145v5Ftth:
+        return huaweiEg8145v5Photo;
+      case RouterType.dzsZnidFtth:
+        return dzsZnidPhoto;
+      default:
+        return null;
+    }
+  }
+
+  bool get supportsChannelSwitch =>
+      this == RouterType.huaweiEg8145v5Ftth ||
+      this == RouterType.dzsZnidFtth ||
+      this == RouterType.zteVdsl ||
+      this == RouterType.huawei5gHilink ||
+      this == RouterType.zte5gCpe;
 
   String get defaultGateway {
     switch (this) {

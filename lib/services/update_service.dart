@@ -19,7 +19,7 @@ class AppUpdateInfo {
 
 /// Checks GitHub Releases for a newer NetMaster APK and installs it in-app.
 class AppUpdateService {
-  static const String currentVersion = '1.0.5';
+  static const String currentVersion = '1.0.6';
   static const String _releaseApiUrl =
       'https://api.github.com/repos/abdo-beialy/netmaster-router-apk/releases/tags/latest';
 

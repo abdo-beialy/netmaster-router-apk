@@ -146,6 +146,34 @@ void main() {
     expect(AppUpdateService.isNewerVersion('1.0.3', '1.0.3'), isFalse);
   });
 
+  test('Channel analyzer keeps current clean 5GHz channel and covers ch155', () {
+    final report = WifiChannelAnalyzer.analyzeNetworks(const [
+      ScannedWifiAp(ssid: 'Mine', bssid: '1', frequencyMhz: 5775, channel: 155, channelWidthMhz: 80, levelDbm: -60, is5Ghz: true, isCurrentNetwork: true),
+      ScannedWifiAp(ssid: 'Neighbor', bssid: '2', frequencyMhz: 5180, channel: 36, channelWidthMhz: 80, levelDbm: -55, is5Ghz: true),
+    ]);
+    expect(report.bestChannel5, 155);
+    expect(report.channels5.any((c) => c.channel == 155), isTrue);
+    expect(report.channels5.firstWhere((c) => c.channel == 40).interferenceScore, greaterThan(0));
+  });
+
+  test('Huawei stWlan parser uses page signature field order', () {
+    const body = 'function stWlan(domain,ssid,enable,Channel,AutoChannelEnable) {}'
+        'new stWlan("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1","HomeNet","1","9","0");'
+        'new stWlan("InternetGatewayDevice.LANDevice.1.WLANConfiguration.5","HomeNet-5G","1","36","1");';
+    final rows = HuaweiFtthDriver.parseStWlanRows(body);
+    expect(rows.length, 2);
+    expect(rows.first['ssid'], 'HomeNet');
+    expect(rows.first['Channel'], '9');
+    expect(rows.last['domain'], contains('WLANConfiguration.5'));
+  });
+
+  test('Router types expose real photos and channel-switch support', () {
+    expect(RouterType.huaweiEg8145v5Ftth.imageAsset, isNotNull);
+    expect(RouterType.dzsZnidFtth.imageAsset, isNotNull);
+    expect(RouterType.dzsZnidFtth.supportsChannelSwitch, isTrue);
+    expect(RouterType.genericLan.supportsChannelSwitch, isFalse);
+  });
+
   test('OUI vendor lookup works for common devices', () {
     expect(OuiLookup.lookupVendor('A4:83:E7:2B:91:04'), 'Apple');
     expect(OuiLookup.inferCategory('PlayStation-5', 'Sony PlayStation'), DeviceCategory.console);
