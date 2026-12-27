@@ -6,6 +6,7 @@ import '../services/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ui.dart';
 import 'limited_notice.dart';
+import 'house_filter_screen.dart';
 import 'line_panel.dart';
 import 'router_login_sheet.dart';
 
@@ -144,6 +145,25 @@ class HomeScreen extends StatelessWidget {
             ]),
           ),
           gap,
+          if (state.supportsHouseFilter) ...[
+            Panel(
+              onTap: () => Navigator.of(context)
+                  .push(MaterialPageRoute(builder: (_) => HouseFilterScreen(state: state))),
+              child: Row(children: [
+                Icon(Icons.shield_moon_rounded, color: c.accent, size: 28),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(t('مواقع البيت كله', 'Sites for the whole house'), style: context.text.titleMedium),
+                    Text(t('اقفل تيك توك والسوشيال أو المواقع الإباحية', 'Block TikTok and social media, or adult sites'),
+                        style: context.text.bodySmall),
+                  ]),
+                ),
+                Icon(Icons.chevron_right_rounded, color: c.ink3),
+              ]),
+            ),
+            gap,
+          ],
           LinePanel(state: state),
         ],
       ),

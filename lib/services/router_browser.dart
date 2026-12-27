@@ -121,6 +121,8 @@ class RouterWebBrowser implements RouterBrowser {
           if (e.disabled) throw name + ' is locked';
           e.selectedIndex = o.index;
           fire('change');
+          // Some pages unlock their other fields on click instead.
+          fire('click');
         } else {
           if (e.disabled || e.readOnly) throw name + ' is locked';
           e.value = value;

@@ -8,6 +8,7 @@ import 'package:netmaster_router/models/router_models.dart';
 import 'package:netmaster_router/screens/wifi_screen.dart' show wifiQrPayload;
 import 'package:netmaster_router/services/app_state.dart';
 import 'package:netmaster_router/services/dzs_driver.dart';
+import 'package:netmaster_router/services/house_dns.dart';
 import 'package:netmaster_router/services/oui_lookup.dart';
 import 'package:netmaster_router/services/router_driver.dart';
 import 'package:netmaster_router/services/router_identifier.dart';
@@ -18,6 +19,18 @@ import 'package:netmaster_router/widgets/speed_gauge.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Router that forgets blocked devices from its client list, like real ones.
+class DnsRouter extends FakeRouter implements HouseDnsControl {
+  HouseDns dns;
+  DnsRouter(this.dns);
+  @override
+  Future<HouseDns> fetchHouseDns() async => dns;
+  @override
+  Future<bool> setHouseDns(HouseDns d) async {
+    dns = d;
+    return true;
+  }
+}
+
 class FakeRouter implements RouterDriver {
   final Set<String> blocked = {};
   final Set<String> offline = {};
@@ -223,6 +236,72 @@ void main() {
     expect(isWrongPassword('Invalid username or password'), isTrue);
     expect(isWrongPassword('no answer'), isFalse);
     expect(isWrongPassword('Another user is logged in'), isFalse);
+  });
+
+  group('sites for the whole house', () {
+    const isp = (source: 'PPPoE', interface: 'ppp0.1', primary: '10.0.0.1', secondary: '10.0.0.2');
+    late DnsRouter router;
+    late AppState s;
+    Future<void> start({bool blocks = true, bool breaks = false}) async {
+      router = DnsRouter(isp);
+      s = await open(router);
+      await s.addOrUpdateProfile(profile);
+      await until(() => !s.isRefreshing);
+      AppState.dnsSettle = Duration.zero;
+      AppState.probe = (server, name) async {
+        final via = server == profile.gatewayIp ? router.dns.primary : server;
+        if (server == profile.gatewayIp && breaks && router.dns != isp) return null;
+        return !(blocks && via == HouseFilter.social.primary && name.contains('tiktok'));
+      };
+    }
+
+    tearDown(() {
+      AppState.probe = DnsProbe.resolves;
+      s.dispose();
+    });
+
+    test('blocks, and puts back what was there', () async {
+      await start();
+      await s.refreshHouseFilter();
+      expect(s.houseFilter, HouseFilter.off);
+      expect(await s.setHouseFilter(HouseFilter.social), HouseFilterResult.done);
+      expect((router.dns.source, router.dns.primary, s.houseFilter), ('Static', '76.76.2.3', HouseFilter.social));
+      expect(await s.setHouseFilter(HouseFilter.off), HouseFilterResult.done);
+      expect(router.dns, isp);
+    });
+
+    test('changes nothing when the service does not block', () async {
+      await start(blocks: false);
+      expect(await s.setHouseFilter(HouseFilter.social), HouseFilterResult.notBlocked);
+      expect(router.dns, isp);
+    });
+
+    test('goes back when names stop working', () async {
+      await start(breaks: true);
+      expect(await s.setHouseFilter(HouseFilter.social), HouseFilterResult.undone);
+      expect((router.dns, s.houseFilter), (isp, HouseFilter.off));
+    });
+  });
+
+  test('reads name server replies', () async {
+    final server = await RawDatagramSocket.bind('127.0.0.1', 0);
+    server.listen((_) {
+      final q = server.receive();
+      if (q == null) return;
+      final name = String.fromCharCodes(q.data);
+      List<int> a(List<int> ip) => [
+            ...q.data.sublist(0, 2), 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0, ...q.data.sublist(12), //
+            0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...ip
+          ];
+      if (name.contains('gone')) {
+        server.send([...q.data.sublist(0, 2), 0x81, 0x83, 0, 1, 0, 0, 0, 0, 0, 0, ...q.data.sublist(12)], q.address, q.port);
+      } else {
+        server.send(a(name.contains('zero') ? [0, 0, 0, 0] : [93, 1, 2, 3]), q.address, q.port);
+      }
+    });
+    Future<bool?> ask(String n) => DnsProbe.resolves('127.0.0.1', n, port: server.port);
+    expect([await ask('www.open.com'), await ask('zero.com'), await ask('gone.com')], [true, false, false]);
+    server.close();
   });
 
   group('speed test', () {

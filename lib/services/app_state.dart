@@ -11,6 +11,7 @@ import '../l10n/app_strings.dart';
 import '../models/router_models.dart';
 import 'device_naming.dart';
 import 'dzs_driver.dart';
+import 'house_dns.dart';
 import 'oui_lookup.dart';
 import 'router_driver.dart';
 import 'schedule_alarm.dart';
@@ -409,6 +410,7 @@ class AppState extends ChangeNotifier {
     final profile = activeProfile;
     if (profile == null) return;
     final gen = ++_generation;
+    _houseFilter = null;
     _retry?.cancel();
     if (!quiet) _retries = 0;
     _quiet = quiet;
@@ -620,6 +622,90 @@ class AppState extends ChangeNotifier {
     _wifiConfig = next ?? const WifiConfig(loadedFromRouter: false);
     _isLoadingWifi = false;
     notifyListeners();
+  }
+
+  // ---- sites for the whole house ----
+
+  static const _kDnsBeforePrefix = 'nm_dns_before_';
+
+  /// Replaced in tests.
+  static Future<bool?> Function(String server, String name) probe = DnsProbe.resolves;
+  static Duration dnsSettle = const Duration(seconds: 3);
+
+  /// Null until read from the router.
+  HouseFilter? get houseFilter => _houseFilter;
+  HouseFilter? _houseFilter;
+  bool get houseFilterFailed => _houseFilterFailed;
+  bool _houseFilterFailed = false;
+  bool get supportsHouseFilter => _driver is HouseDnsControl;
+
+  Future<void> refreshHouseFilter() async {
+    final driver = _driver;
+    if (driver is! HouseDnsControl) return;
+    final gen = _generation;
+    _houseFilterFailed = false;
+    try {
+      if (!await _loggedIn()) throw StateError('login');
+      final now = HouseFilter.of(await (driver as HouseDnsControl).fetchHouseDns());
+      if (gen != _generation) return;
+      _houseFilter = now;
+    } catch (_) {
+      if (gen != _generation) return;
+      _houseFilterFailed = true;
+    }
+    notifyListeners();
+  }
+
+  /// Nothing is changed unless the filter is seen working from this network,
+  /// and the old setting comes back if names stop resolving.
+  Future<HouseFilterResult> setHouseFilter(HouseFilter filter) async {
+    final driver = _driver;
+    final profile = activeProfile;
+    if (driver is! HouseDnsControl || profile == null || !await _loggedIn()) return HouseFilterResult.unsupported;
+    final router = driver as HouseDnsControl;
+    const everyday = 'www.wikipedia.org';
+    if (filter != HouseFilter.off) {
+      if (await probe(filter.primary, everyday) != true) return HouseFilterResult.noAnswer;
+      if (await probe(filter.primary, filter.proof) != false) return HouseFilterResult.notBlocked;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_kDnsBeforePrefix${profile.id}';
+    final HouseDns now;
+    try {
+      now = await router.fetchHouseDns();
+    } catch (_) {
+      return HouseFilterResult.failed;
+    }
+    if (HouseFilter.of(now) == HouseFilter.off) {
+      await prefs.setStringList(key, [now.source, now.interface, now.primary, now.secondary]);
+    }
+    final saved = prefs.getStringList(key);
+    final before = saved == null ? null : (source: saved[0], interface: saved[1], primary: saved[2], secondary: saved[3]);
+    if (before == null && filter == HouseFilter.off) return HouseFilterResult.unknownBefore;
+
+    final answered = await probe(profile.gatewayIp, everyday) == true;
+    final ok = await router.setHouseDns(filter == HouseFilter.off
+        ? before!
+        : (source: 'Static', interface: now.interface, primary: filter.primary, secondary: filter.secondary));
+    if (!ok) {
+      await refreshHouseFilter();
+      return HouseFilterResult.failed;
+    }
+    _houseFilter = filter;
+    notifyListeners();
+    // A router that never answered names itself cannot be judged this way.
+    if (!answered) return HouseFilterResult.saved;
+    var works = false;
+    for (var tries = 0; tries < 5; tries++) {
+      await Future<void>.delayed(dnsSettle);
+      works = await probe(profile.gatewayIp, everyday) == true;
+      if (!works) continue;
+      if (filter == HouseFilter.off || await probe(profile.gatewayIp, filter.proof) == false) return HouseFilterResult.done;
+    }
+    if (works) return HouseFilterResult.saved;
+    final back = await router.setHouseDns(now);
+    await refreshHouseFilter();
+    return back ? HouseFilterResult.undone : HouseFilterResult.failed;
   }
 
   Future<bool> _loggedIn() async {

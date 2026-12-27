@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import '../models/router_models.dart';
 import 'device_naming.dart';
+import 'house_dns.dart';
 import 'oui_lookup.dart';
 import 'router_driver.dart';
 import 'router_http.dart';
@@ -175,7 +176,7 @@ abstract class RouterBrowser {
 /// DZS ZNID fiber routers, written from the real pages of the
 /// ZNID-GPON-2428B1 that STC installs. It allows one session at a time, so
 /// requests run one by one and the session is given back when idle.
-class DzsZnidFtthDriver extends RouterDriver {
+class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl {
   final RouterHttpClient _http = RouterHttpClient();
   String _scheme = 'https';
   String? _digest;
@@ -837,6 +838,44 @@ class DzsZnidFtthDriver extends RouterDriver {
         try {
           await _pageAgain(_wifiPage(0));
         } catch (_) {}
+      });
+
+  // ---- name server ----
+
+  static const _dnsPage = '/zhndnsclient.html';
+
+  /// `systemdns` holds source, interface and the two addresses.
+  static HouseDns? parseDns(String page) {
+    final p = PageScript.variable(page, 'systemdns')?.split('|');
+    return p == null || p.length < 4 ? null : (source: p[0], interface: p[1], primary: p[2], secondary: p[3]);
+  }
+
+  @override
+  Future<HouseDns> fetchHouseDns() => _alone(() async {
+        // The page sometimes answers empty, and is fine a moment later.
+        for (var tries = 0;; tries++) {
+          final dns = parseDns(await _page(_dnsPage));
+          if (dns != null) return dns;
+          if (tries == 3) throw StateError('$_dnsPage is empty');
+          await Future<void>.delayed(settle);
+        }
+      }, first: true);
+
+  @override
+  Future<bool> setHouseDns(HouseDns dns) => _saving(() async {
+        await _fill(_dnsPage, [
+          _set(r'^source$', dns.source),
+          if (dns.source == 'Static') ...[_set(r'^primary$', dns.primary), _set(r'^secondary$', dns.secondary)],
+          if (dns.source == 'PPPoE') _set(r'^pppName$', dns.interface),
+          if (dns.source == 'DHCP') _set(r'^ifName$', dns.interface),
+        ]);
+        HouseDns? now;
+        for (var tries = 0; tries < 5; tries++) {
+          now = parseDns(await _pageAgain(_dnsPage));
+          if (now != null && now.source == dns.source && (dns.source != 'Static' || now.primary == dns.primary)) return;
+          await Future<void>.delayed(settle);
+        }
+        throw StateError('the router kept ${now?.source ?? 'its old name server'}');
       });
 
   @override
