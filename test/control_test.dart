@@ -180,7 +180,7 @@ void main() {
             await q.drain<void>();
             await q.response.close();
           } catch (_) {} // the test cuts uploads off when time is up
-        } else if (q.uri.queryParameters['bytes'] == '0') {
+        } else if (q.uri.path == '/cdn-cgi/trace') {
           await q.response.close();
         } else {
           q.response.bufferOutput = false;

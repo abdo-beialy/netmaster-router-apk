@@ -133,18 +133,21 @@ class SpeedTest {
     ..connectionTimeout = const Duration(seconds: 6)
     ..autoUncompress = false;
 
-  /// Round trips on one warm connection, so DNS and TLS are not counted.
+  /// Round trips on one warm connection, so DNS and TLS are not counted. The
+  /// trace page is answered by the nearest edge itself; /__down adds its own
+  /// processing time, which would show up as extra ping.
   Future<(int, int)> _ping() async {
     final client = _client();
     try {
       final times = <double>[];
       for (var i = 0; i < 11; i++) {
         final sw = Stopwatch()..start();
-        final res = await (await client.getUrl(base.resolve('/__down?bytes=0'))).close().timeout(const Duration(seconds: 6));
+        final res = await (await client.getUrl(base.resolve('/cdn-cgi/trace'))).close().timeout(const Duration(seconds: 6));
         final ms = sw.elapsedMicroseconds / 1000;
         await res.drain<void>();
-        if (i > 0) times.add(ms);
+        if (i > 0 && res.statusCode == 200) times.add(ms);
       }
+      if (times.length < 3) throw const SocketException('no ping replies');
       var moves = 0.0;
       for (var i = 1; i < times.length; i++) {
         moves += (times[i] - times[i - 1]).abs();
