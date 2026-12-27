@@ -143,6 +143,13 @@ class MacFilterPage {
   }
 }
 
+/// Words routers use when the user name or password is wrong. Repeating such a
+/// login can lock the router, so it is never sent again by itself.
+bool isWrongPassword(String says) => RegExp(
+        r'invalid|incorrect|wrong|not match|denied|locked|fail(ed|ure)|غير صحيح|خاط|خطأ',
+        caseSensitive: false)
+    .hasMatch(says);
+
 /// `tried` tells whether the login was really sent to the router.
 typedef BrowserLogin = ({bool ok, bool tried, String says});
 
@@ -315,7 +322,7 @@ class DzsZnidFtthDriver extends RouterDriver {
         }
         if (login.tried) {
           _refusedAt = DateTime.now();
-          _loginResult = 'Login refused by the router page ($_scheme): $how';
+          _loginResult = 'The router page did not let the app in ($_scheme): $how';
           return false;
         }
       } catch (e) {
@@ -358,7 +365,7 @@ class DzsZnidFtthDriver extends RouterDriver {
     final cookies = _http.cookieHeader.split(';').map((c) => c.split('=').first.trim()).where((c) => c.isNotEmpty);
     _loginResult = _signedIn
         ? 'Logged in ($_scheme)'
-        : 'Login refused ($_scheme, ${_pageProblem}logon ${response.statusCode}/${response.body.length}, '
+        : 'Not logged in ($_scheme, ${_pageProblem}logon ${response.statusCode}/${response.body.length}, '
             'page ${check.statusCode}/${check.body.length}, cookies ${cookies.isEmpty ? '-' : cookies.join(',')}'
             '${says == null ? '' : ', "$says"'})';
     return _signedIn;
@@ -374,7 +381,8 @@ class DzsZnidFtthDriver extends RouterDriver {
             ask.toLowerCase().startsWith('digest') ? _digest = ask : _basic = true;
           }
           final ok = await _signIn();
-          return DriverAuthResult(success: true, limited: !ok, message: _loginResult);
+          return DriverAuthResult(
+              success: true, limited: !ok, retry: !ok && !isWrongPassword(_loginResult), message: _loginResult);
         } catch (e) {
           return DriverAuthResult(success: false, message: 'Cannot reach ${profile.gatewayIp} ($e)');
         }

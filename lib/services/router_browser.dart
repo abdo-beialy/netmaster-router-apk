@@ -41,6 +41,18 @@ class RouterWebBrowser implements RouterBrowser {
     else w.document.querySelector('input[type=button], input[type=submit], button').click();
     return 'sent';''';
 
+  /// What the router wrote after the login, from all its frames.
+  static const shownText = '''
+    const read = (w) => {
+      let out = '';
+      try {
+        out = (w.document.body && w.document.body.innerText || '') + ' ';
+        for (let i = 0; i < w.frames.length; i++) out += read(w.frames[i]);
+      } catch (e) {}
+      return out;
+    };
+    return read(window).replace(/\\s+/g, ' ').trim().slice(0, 160);''';
+
   static String fetchPage(String path) => '''
     const url = ${jsonEncode(path)};
     const r = await fetch(url, { cache: 'no-store', referrer: location.origin + url.split('?')[0] });
@@ -184,29 +196,53 @@ class RouterWebBrowser implements RouterBrowser {
   @override
   Future<BrowserLogin> signIn(String base, String user, String password) async {
     _base = base;
-    _alert = '';
     final web = await _open();
-    _loaded = Completer<void>();
-    await web.loadRequest(Uri.parse('$base/'));
-    await _loaded!.future.timeout(const Duration(seconds: 12), onTimeout: () {});
-
     var pressed = false;
-    final end = DateTime.now().add(const Duration(seconds: 22));
-    while (DateTime.now().isBefore(end)) {
-      try {
-        switch (await _ask(loginStep(user, password, press: !pressed), const Duration(seconds: 5))) {
-          case 'in':
-            return (ok: true, tried: pressed, says: '');
-          case 'sent':
-            pressed = true;
-            _alert = '';
-        }
-      } catch (_) {
-        // The page was changing at that moment.
+    var says = 'no login form';
+    // The router allows one session. One left open by an app that was closed
+    // suddenly can keep us out for a while, so a silent refusal is tried again.
+    for (var round = 0; round < 2; round++) {
+      if (round > 0) {
+        try {
+          await _ask("await fetch('/stclogout.cmd'); return 1;", const Duration(seconds: 4));
+        } catch (_) {}
+        try {
+          await WebViewCookieManager().clearCookies();
+        } catch (_) {}
+        await Future<void>.delayed(const Duration(seconds: 2));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 700));
+      _alert = '';
+      _loaded = Completer<void>();
+      await web.loadRequest(Uri.parse('$base/'));
+      await _loaded!.future.timeout(const Duration(seconds: 8), onTimeout: () {});
+
+      var sent = false;
+      var end = DateTime.now().add(const Duration(seconds: 8));
+      while (DateTime.now().isBefore(end)) {
+        try {
+          switch (await _ask(loginStep(user, password, press: !sent), const Duration(seconds: 5))) {
+            case 'in':
+              return (ok: true, tried: pressed, says: '');
+            case 'sent':
+              sent = pressed = true;
+              _alert = '';
+              end = DateTime.now().add(const Duration(seconds: 9));
+          }
+        } catch (_) {
+          // The page was changing at that moment.
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+      }
+      if (!sent) continue;
+      says = _alert;
+      try {
+        final shown = await _ask(shownText, const Duration(seconds: 3));
+        says = [_alert, '$shown'].where((s) => s.trim().isNotEmpty).join(' / ');
+      } catch (_) {}
+      if (says.isEmpty) says = 'no answer';
+      if (isWrongPassword(says)) break;
     }
-    return (ok: false, tried: pressed, says: _alert.isNotEmpty ? _alert : (pressed ? 'no answer' : 'no login form'));
+    return (ok: false, tried: pressed, says: says);
   }
 
   @override

@@ -93,13 +93,16 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   ),
                 ]),
                 const SizedBox(height: 16),
-                if (!d.isTrusted) ...[
+                if (state.isUnknown(d)) ...[
                   Notice(
                     icon: Icons.person_add_alt_1_rounded,
                     color: c.accent,
-                    title: t('أول مرة يظهر على شبكتك', 'First time on your network'),
-                    action: t('أعرف الجهاز ده', 'I know this device'),
-                    onAction: () => state.trustDevice(d),
+                    title: t('متصل دلوقتي، تعرفه؟', 'Connected now. Do you know it?'),
+                    action: t('أعرفه، وأسمّيه', 'Yes, and name it'),
+                    onAction: () async {
+                      await state.trustDevice(d);
+                      if (context.mounted) await _edit(context, d);
+                    },
                   ),
                   const SizedBox(height: 12),
                 ],

@@ -123,7 +123,7 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
-  late final _lifecycle = AppLifecycleListener(onResume: state.onResumed);
+  late final _lifecycle = AppLifecycleListener(onResume: state.onResumed, onPause: state.onPaused);
 
   int _tab = 0;
   AppUpdateInfo? _info;

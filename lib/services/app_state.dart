@@ -72,7 +72,7 @@ class AppState extends ChangeNotifier {
   static const _kLimitsPrefix = 'nm_limits_v1_';
   static const _kDevicesPrefix = 'nm_devices_v1_';
   static const _kLinkPrefix = 'nm_link_v1_';
-  static const _kBaselinePrefix = 'nm_baseline_v2_';
+  static const _kTrustCleanedKey = 'nm_trust_cleaned_v1';
 
   final FlutterSecureStorage _secureStorage;
   final RouterDriver Function(RouterProfile) _createDriver;
@@ -158,7 +158,17 @@ class AppState extends ChangeNotifier {
   RouterCapabilities get capabilities => activeProfile?.type.capabilities ?? RouterType.genericLan.capabilities;
 
   List<ConnectedDevice> get devices => List.unmodifiable(_devices);
-  List<ConnectedDevice> get unknownDevices => _devices.where((d) => !d.isTrusted && !d.isBlocked).toList();
+  List<ConnectedDevice> get unknownDevices => _devices.where(isUnknown).toList();
+
+  /// Asked about only while it is connected: that is when its owner can tell
+  /// whose it is.
+  bool isUnknown(ConnectedDevice d) => !d.isTrusted && !d.isBlocked && d.isOnline && !isMyPhone(d);
+
+  /// The router did not let us in and the app will try again by itself.
+  bool get willRetryLogin => _retry?.isActive ?? false;
+  Timer? _retry;
+  int _retries = 0;
+  bool _retryable = false;
   int get onlineCount => _devices.where((d) => d.isOnline && !d.isBlocked).length;
   int get blockedCount => _devices.where((d) => d.isBlocked).length;
   ConnectedDevice? deviceByMac(String mac) => _devices.where((d) => d.mac == mac).firstOrNull;
@@ -196,6 +206,14 @@ class AppState extends ChangeNotifier {
     _customNames = _readMap(prefs, _kCustomNamesKey).map((k, v) => MapEntry(k, '$v'));
     _customKinds = _readMap(prefs, _kCustomKindsKey).map((k, v) => MapEntry(k, '$v'));
     _trustedMacs = (prefs.getStringList(_kTrustedMacsKey) ?? const []).toSet();
+    if (!(prefs.getBool(_kTrustCleanedKey) ?? false)) {
+      // Earlier versions took everyone on the router's list as known, also
+      // those long gone. Only devices named here stay known; the rest are
+      // asked about when they connect.
+      _trustedMacs.removeWhere((mac) => !_customNames.containsKey(mac) && !_customKinds.containsKey(mac));
+      await prefs.setStringList(_kTrustedMacsKey, _trustedMacs.toList());
+      await prefs.setBool(_kTrustCleanedKey, true);
+    }
     _schedules = _readMap(prefs, _kSchedulesKey).map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
     final speed = _readMap(prefs, _kSpeedKey);
     if (speed.isNotEmpty) _lastSpeedTest = SpeedTestResult.fromJson(speed);
@@ -343,7 +361,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     await _persistProfiles();
     final prefs = await SharedPreferences.getInstance();
-    for (final k in [_kBlocksPrefix, _kLimitsPrefix, _kDevicesPrefix, _kBaselinePrefix, _kLinkPrefix]) {
+    for (final k in [_kBlocksPrefix, _kLimitsPrefix, _kDevicesPrefix, _kLinkPrefix]) {
       await prefs.remove('$k$id');
     }
 
@@ -373,6 +391,8 @@ class AppState extends ChangeNotifier {
     final profile = activeProfile;
     if (profile == null) return;
     final gen = ++_generation;
+    _retry?.cancel();
+    if (!quiet) _retries = 0;
     _quiet = quiet;
     if (!quiet) _link = RouterLink.connecting;
     _isRefreshing = false;
@@ -383,7 +403,7 @@ class AppState extends ChangeNotifier {
     try {
       final login = _login = driver.connect().timeout(
           // The one that logs in through the router's page has to load it first.
-          Duration(seconds: profile.type == RouterType.dzsZnidFtth ? 45 : 15));
+          Duration(seconds: profile.type == RouterType.dzsZnidFtth ? 80 : 15));
       notifyListeners();
       auth = await login;
     } catch (e) {
@@ -393,6 +413,11 @@ class AppState extends ChangeNotifier {
     _login = null;
     _link = !auth.success ? RouterLink.offline : (auth.limited ? RouterLink.limited : RouterLink.full);
     _connectionMessage = auth.message;
+    _retryable = auth.retry;
+    if (auth.retry && _retries < 5) {
+      _retries++;
+      _retry = Timer(Duration(minutes: _retries), () => connectActiveProfile(quiet: true));
+    }
     notifyListeners();
     await refreshAll();
   }
@@ -472,13 +497,6 @@ class AppState extends ChangeNotifier {
         // The router's own list is the truth; forget anything released elsewhere.
         _blocks.removeWhere((mac, _) => !blocked.contains(mac));
         await _save('$_kBlocksPrefix$id', _blocks);
-      }
-      // Devices present the first time a router is opened are taken as known;
-      // whoever appears later is flagged as new.
-      if (raw.any((d) => d.hasRealMac) && !(prefs.getBool('$_kBaselinePrefix$id') ?? false)) {
-        _trustedMacs.addAll(raw.where((d) => d.hasRealMac && d.isTrusted).map((d) => d.mac));
-        await prefs.setStringList(_kTrustedMacsKey, _trustedMacs.toList());
-        await prefs.setBool('$_kBaselinePrefix$id', true);
       }
       if (gen != _generation) return;
 
@@ -799,6 +817,15 @@ class AppState extends ChangeNotifier {
     ];
   }
 
+  /// Android may end the app any time after this, and a session left open
+  /// would lock everyone out of a router that allows only one.
+  Future<void> onPaused() async {
+    if (_retry?.isActive ?? false) _retry!.cancel();
+    try {
+      await _driver?.signOut();
+    } catch (_) {}
+  }
+
   Future<void> onResumed() async {
     if (!_ready || activeProfile == null) return;
     await _reloadBlocks();
@@ -806,9 +833,9 @@ class AppState extends ChangeNotifier {
     if (_login != null || _isRefreshing) return;
     // A short trip to another app must not look like a fresh start.
     final last = _refreshedAt;
-    if (last != null && DateTime.now().difference(last) < const Duration(minutes: 2)) return;
+    if (last != null && !_retryable && DateTime.now().difference(last) < const Duration(minutes: 2)) return;
     _quiet = true;
-    _link == RouterLink.offline ? await connectActiveProfile(quiet: true) : await refreshAll();
+    _retryable || _link == RouterLink.offline ? await connectActiveProfile(quiet: true) : await refreshAll();
   }
 
   /// While the app is open it checks every minute; [ScheduleAlarm] does the
@@ -899,6 +926,7 @@ class AppState extends ChangeNotifier {
     _disposed = true;
     _generation++;
     _scheduleTimer?.cancel();
+    _retry?.cancel();
     _speedSub?.cancel();
     _driver?.dispose();
     super.dispose();

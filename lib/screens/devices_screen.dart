@@ -54,11 +54,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final filters = <(String, bool Function(ConnectedDevice))>[
       (t('الكل', 'All'), (_) => true),
       (t('شغال', 'Online'), (d) => d.isOnline && !d.isBlocked),
-      (t('جديد', 'New'), (d) => !d.isTrusted && !d.isBlocked),
+      (t('جديد', 'New'), state.isUnknown),
       (t('موقوف', 'Blocked'), (d) => d.isBlocked),
     ];
     final q = _query.trim().toLowerCase();
-    int rank(ConnectedDevice d) => !d.isTrusted ? 0 : (d.isBlocked ? 1 : (d.isOnline ? 2 : 3));
+    int rank(ConnectedDevice d) => state.isUnknown(d) ? 0 : (d.isBlocked ? 1 : (d.isOnline ? 2 : 3));
     final shown = all
         .where(filters[_filter].$2)
         .where((d) => q.isEmpty || '${state.nameOf(d)} ${d.vendor} ${d.ip} ${d.mac}'.toLowerCase().contains(q))
@@ -159,6 +159,7 @@ class _DeviceRowState extends State<_DeviceRow> {
     final c = context.c;
     final kind = DeviceNaming.kindLabel(d.category, arabic: state.isArabic);
     final about = [
+      if (!d.isOnline && !d.isBlocked) t('مش متصل دلوقتي', 'Not connected now'),
       if (d.category != DeviceCategory.unknown) kind,
       if (d.vendor.isNotEmpty) d.vendor,
       if (d.downloadLimitMbps > 0 || d.uploadLimitMbps > 0) t('سرعة محدودة', 'Speed limited'),
@@ -181,7 +182,7 @@ class _DeviceRowState extends State<_DeviceRow> {
                         style: context.text.titleMedium?.copyWith(color: d.isOnline ? c.ink : c.ink2),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis)),
-                if (!d.isTrusted && !d.isBlocked) ...[const SizedBox(width: 8), StatusTag(t('جديد', 'New'), c.accent)],
+                if (state.isUnknown(d)) ...[const SizedBox(width: 8), StatusTag(t('جديد', 'New'), c.accent)],
                 if (d.isBlocked) ...[const SizedBox(width: 8), StatusTag(t('موقوف', 'Blocked'), c.danger)],
                 if (state.isMyPhone(d)) ...[const SizedBox(width: 8), StatusTag(t('موبايلك', 'This phone'), c.ok)],
               ]),

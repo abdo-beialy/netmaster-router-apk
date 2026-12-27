@@ -27,6 +27,11 @@ class LimitedNotice extends StatelessWidget {
             t('يا إما الباسورد غلط، يا إما صفحات الراوتر ده مختلفة عن اللي التطبيق يعرفه. عشان كده الـMAC مش ظاهر والأوامر مش بتتنفذ.',
                 'Either the password is wrong, or this router has pages the app does not know. That is why MAC addresses are missing and commands do nothing.'),
             style: context.text.bodyMedium),
+        if (state.willRetryLogin) ...[
+          const SizedBox(height: 8),
+          Text(t('التطبيق هيجرب يدخل تاني لوحده كل شوية.', 'The app keeps trying by itself.'),
+              style: context.text.bodyMedium?.copyWith(color: context.c.accent, fontWeight: FontWeight.w600)),
+        ],
         if (state.connectionMessage.isNotEmpty) ...[
           const SizedBox(height: 8),
           Text(state.connectionMessage, textDirection: TextDirection.ltr, style: context.text.bodySmall),

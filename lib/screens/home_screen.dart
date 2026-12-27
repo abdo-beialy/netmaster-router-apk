@@ -93,9 +93,9 @@ class HomeScreen extends StatelessWidget {
               icon: Icons.person_add_alt_1_rounded,
               color: c.accent,
               title: fresh.length == 1
-                  ? t('جهاز جديد: ${state.nameOf(fresh.first)}', 'New device: ${state.nameOf(fresh.first)}')
-                  : t('${fresh.length} أجهزة جديدة على شبكتك', '${fresh.length} new devices on your network'),
-              body: t('لو مش عارفه، تقدر توقف عنه النت.', 'If you do not recognise it, you can cut its internet.'),
+                  ? t('متصل دلوقتي: ${state.nameOf(fresh.first)}', 'Connected now: ${state.nameOf(fresh.first)}')
+                  : t('${fresh.length} أجهزة متصلة دلوقتي ولسه متعرّفتش', '${fresh.length} connected devices you have not named'),
+              body: t('سمّي اللي تعرفه، ووقّف النت عن اللي متعرفوش.', 'Name the ones you know, and cut off the ones you do not.'),
               action: t('راجع الأجهزة', 'Review devices'),
               onAction: () => onOpenTab(1),
             ),

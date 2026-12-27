@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:netmaster_router/models/router_models.dart';
 import 'package:netmaster_router/screens/wifi_screen.dart' show wifiQrPayload;
 import 'package:netmaster_router/services/app_state.dart';
+import 'package:netmaster_router/services/dzs_driver.dart';
 import 'package:netmaster_router/services/oui_lookup.dart';
 import 'package:netmaster_router/services/router_driver.dart';
 import 'package:netmaster_router/services/router_identifier.dart';
@@ -19,19 +20,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Router that forgets blocked devices from its client list, like real ones.
 class FakeRouter implements RouterDriver {
   final Set<String> blocked = {};
-  bool connectHangs = false;
+  final Set<String> offline = {};
+  int signedOut = 0;
+  bool connectHangs = false, refuse = false;
   static const tv = 'AA:BB:CC:00:00:01', pc = 'AC:BB:CC:00:00:02';
 
   @override
   Future<DriverAuthResult> connect() async {
     if (connectHangs) await Completer<void>().future;
-    return const DriverAuthResult(success: true, message: 'ok');
+    return DriverAuthResult(success: true, limited: refuse, retry: refuse, message: 'ok');
   }
 
   @override
   Future<List<ConnectedDevice>> fetchDevices() async => [
         for (final (m, n) in [(tv, 'LivingRoomTV'), (pc, 'Work-Laptop')])
-          if (!blocked.contains(m)) ConnectedDevice(mac: m, ip: '192.0.2.${m.codeUnitAt(16)}', hostname: n, vendor: '', category: DeviceCategory.unknown),
+          if (!blocked.contains(m)) ConnectedDevice(mac: m, ip: '192.0.2.${m.codeUnitAt(16)}', hostname: n, vendor: '', category: DeviceCategory.unknown, isOnline: !offline.contains(m)),
       ];
 
   @override
@@ -54,7 +57,7 @@ class FakeRouter implements RouterDriver {
   @override
   String get problem => '';
   @override
-  Future<void> signOut() async {}
+  Future<void> signOut() async => signedOut++;
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
@@ -182,16 +185,40 @@ void main() {
     expect(AppState.nextChange(one(const [], on: false), sunday), isNull);
   });
 
-  test('devices from the first scan are known, later ones are new', () async {
-    final router = FakeRouter()..blocked.add(FakeRouter.pc);
+  test('asks about a device only while it is connected', () async {
+    final router = FakeRouter()..offline.add(FakeRouter.pc);
     final s = await open(router);
     await s.addOrUpdateProfile(profile);
-    await until(() => s.devices.length == 1 && !s.isRefreshing);
+    await until(() => s.devices.length == 2 && !s.isRefreshing);
+    expect(s.unknownDevices.map((d) => d.mac), [FakeRouter.tv]);
+    await s.trustDevice(s.unknownDevices.single);
     expect(s.unknownDevices, isEmpty);
-    router.blocked.clear();
+    router.offline.clear();
     await s.refreshAll();
     expect(s.unknownDevices.map((d) => d.mac), [FakeRouter.pc]);
     s.dispose();
+  });
+
+  test('leaving the app gives the router session back', () async {
+    final router = FakeRouter();
+    final s = await open(router);
+    await s.addOrUpdateProfile(profile);
+    await until(() => s.devices.isNotEmpty && !s.isRefreshing);
+    await s.onPaused();
+    expect(router.signedOut, 1);
+    s.dispose();
+  });
+
+  test('a refused login is tried again unless the password is wrong', () async {
+    final router = FakeRouter()..refuse = true;
+    final s = await open(router);
+    await s.addOrUpdateProfile(profile);
+    await until(() => !s.isRefreshing);
+    expect((s.link, s.willRetryLogin), (RouterLink.limited, true));
+    s.dispose();
+    expect(isWrongPassword('Invalid username or password'), isTrue);
+    expect(isWrongPassword('no answer'), isFalse);
+    expect(isWrongPassword('Another user is logged in'), isFalse);
   });
 
   group('speed test', () {

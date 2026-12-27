@@ -20,7 +20,11 @@ class DriverAuthResult {
   /// model has no login support), so control commands may not work.
   final bool limited;
 
-  const DriverAuthResult({required this.success, required this.message, this.limited = false});
+  /// The login may work a little later, so it is worth trying again.
+  final bool retry;
+
+  const DriverAuthResult(
+      {required this.success, required this.message, this.limited = false, this.retry = false});
 }
 
 /// What really happened to a command sent to the router.
