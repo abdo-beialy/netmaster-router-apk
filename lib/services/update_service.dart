@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
 class AppUpdateInfo {
@@ -19,7 +20,22 @@ class AppUpdateInfo {
 
 /// Checks GitHub Releases for a newer NetMaster APK and installs it in-app.
 class AppUpdateService {
-  static const String currentVersion = '1.0.6';
+  /// Fallback only, kept in sync with pubspec; the real installed version
+  /// is read from the platform so the update check can never loop.
+  static const String currentVersion = '1.0.8';
+  static String? _installedVersion;
+
+  static Future<String> installedVersion() async {
+    if (_installedVersion != null) return _installedVersion!;
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (info.version.isNotEmpty) {
+        _installedVersion = info.version;
+        return info.version;
+      }
+    } catch (_) {}
+    return currentVersion;
+  }
   static const String _releaseApiUrl =
       'https://api.github.com/repos/abdo-beialy/netmaster-router-apk/releases/tags/latest';
 
@@ -51,7 +67,7 @@ class AppUpdateService {
       final remoteVersion = verMatch?.group(1);
       if (remoteVersion == null) return null;
 
-      if (isNewerVersion(remoteVersion, currentVersion)) {
+      if (isNewerVersion(remoteVersion, await installedVersion())) {
         return AppUpdateInfo(
           latestVersion: remoteVersion,
           downloadUrl: apkUrl,

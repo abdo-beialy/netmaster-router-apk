@@ -13,6 +13,7 @@ class SettingsScreen extends StatefulWidget {
   final double? updateProgress;
   final VoidCallback onCheckUpdate;
   final VoidCallback onInstallUpdate;
+  final String installedVersion;
 
   const SettingsScreen({
     super.key,
@@ -22,6 +23,7 @@ class SettingsScreen extends StatefulWidget {
     required this.updateProgress,
     required this.onCheckUpdate,
     required this.onInstallUpdate,
+    this.installedVersion = AppUpdateService.currentVersion,
   });
 
   @override
@@ -41,6 +43,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
 
     final http = RouterHttpClient(timeout: const Duration(seconds: 4));
+    final lines = <String>[];
     try {
       final scheme = await http.detectScheme(profile.gatewayIp);
       final res = await http.get(Uri.parse('$scheme://${profile.gatewayIp}/'));
@@ -48,19 +51,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final title = titleM?.group(1)?.trim() ?? 'No title';
       final form = RouterHttpClient.parseHtmlLoginForm(res.body);
       final wwwAuth = res.headers['www-authenticate'] ?? 'none';
-
-      setState(() {
-        _diagOutput = 'URL: $scheme://${profile.gatewayIp}/\n'
-            'HTTP: ${res.statusCode}\n'
-            'Title: $title\n'
-            'Auth Header: $wwwAuth\n'
-            'Login Form: ${form != null ? '${form.actionPath} (user=${form.usernameField}, pass=${form.passwordField})' : 'none'}';
-      });
+      lines.add('URL: $scheme://${profile.gatewayIp}/');
+      lines.add('HTTP: ${res.statusCode}');
+      lines.add('Title: $title');
+      lines.add('Auth Header: $wwwAuth');
+      lines.add('Login Form: ${form != null ? '${form.actionPath} (user=${form.usernameField}, pass=${form.passwordField})' : 'none'}');
+      lines.add('Cookies: ${http.cookieHeader.isEmpty ? 'none' : http.cookieHeader.split(';').map((c) => c.split('=').first.trim()).join(', ')}');
+      // JS assets of the login page reveal the real API paths.
+      final scripts = RegExp(r'<script[^>]+src\s*=\s*["\x27]([^"\x27]+)["\x27]', caseSensitive: false)
+          .allMatches(res.body).map((m) => m.group(1)!).take(8).toList();
+      lines.add('Scripts: ${scripts.isEmpty ? 'none' : scripts.join(', ')}');
+      final inlineApi = RegExp(r'["\x27](/[A-Za-z0-9_\-/]*(?:api|login|wireless|wlan|wifi|dhcp)[A-Za-z0-9_\-/]*)["\x27]',
+              caseSensitive: false)
+          .allMatches(res.body).map((m) => m.group(1)!).toSet().take(10).toList();
+      if (inlineApi.isNotEmpty) lines.add('Page API paths: ${inlineApi.join(', ')}');
+      // Probe known DZS/Broadcom data + login endpoints (status only).
+      const probes = [
+        '/wlcfg.html', '/wlBasicCfg.html', '/wlsecurity.html', '/dhcpinfo.html',
+        '/api/wireless', '/api/wifi', '/api/devices', '/api/login',
+        '/cgi-bin/login.cgi', '/GponForm/LoginForm', '/login.cgi',
+        '/gpon_status.html', '/api/clients',
+      ];
+      lines.add('--- Endpoint probe ---');
+      for (final path in probes) {
+        try {
+          final r = await http.get(Uri.parse('$scheme://${profile.gatewayIp}$path'),
+              timeout: const Duration(seconds: 3));
+          final hasSsid = r.body.toLowerCase().contains('ssid');
+          lines.add('$path -> ${r.statusCode}${hasSsid ? ' (has SSID)' : ''}');
+        } catch (e) {
+          lines.add('$path -> error');
+        }
+        if (mounted) setState(() => _diagOutput = lines.join('\n'));
+      }
     } catch (e) {
-      setState(() => _diagOutput = 'Error: $e');
+      lines.add('Error: $e');
     } finally {
       http.close();
-      if (mounted) setState(() => _runningDiag = false);
+      if (mounted) {
+        setState(() {
+          _diagOutput = lines.join('\n');
+          _runningDiag = false;
+        });
+      }
     }
   }
 
@@ -86,7 +119,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'NetBig v${AppUpdateService.currentVersion}',
+                          'NetBig v${widget.installedVersion}',
                           style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(height: 4),
@@ -144,6 +177,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: widget.state.toggleLanguage,
           ),
         ),
+
+        // Internet speed test (restored from v1 line-health screen)
+        _SectionTitle(title: widget.state.s.speedTest),
+        Container(
+          color: AppColors.surface,
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (widget.state.lastSpeedTest != null) ...[
+                Text(
+                  widget.state.lastSpeedTest!.failed
+                      ? widget.state.s.speedTestFailed
+                      : 'Ping: ${widget.state.lastSpeedTest!.pingMs ?? '-'} ms • '
+                          '↓ ${widget.state.lastSpeedTest!.downloadMbps?.toStringAsFixed(1) ?? '-'} Mbps',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 12),
+              ],
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: OutlinedButton(
+                  onPressed: widget.state.isRunningSpeedTest
+                      ? null
+                      : () => widget.state.runSpeedAndPingTest(),
+                  child: Text(widget.state.isRunningSpeedTest
+                      ? (isAr ? 'جاري القياس...' : 'Testing...')
+                      : widget.state.s.runSpeedTest),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Router SMS inbox (restored from v1, 5G CPE)
+        if (widget.state.smsList.isNotEmpty) ...[
+          _SectionTitle(title: widget.state.s.smsInbox),
+          Container(
+            color: AppColors.surface,
+            child: Column(
+              children: [
+                for (final sms in widget.state.smsList)
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
+                    title: Text('${sms.sender} • ${sms.date}',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                    subtitle: Text(sms.content),
+                  ),
+              ],
+            ),
+          ),
+        ],
 
         // Router Diagnostics (helps support exact ISP firmware like STC DZS ZNID)
         if (widget.state.activeProfile != null) ...[

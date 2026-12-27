@@ -287,6 +287,7 @@ class ConnectedDevice {
   final bool scheduleEnabled;
   final String scheduleStart;
   final String scheduleEnd;
+  final List<int> scheduleDays;
 
   const ConnectedDevice({
     required this.mac,
@@ -306,6 +307,7 @@ class ConnectedDevice {
     this.scheduleEnabled = false,
     this.scheduleStart = '23:00',
     this.scheduleEnd = '07:00',
+    this.scheduleDays = const [],
   });
 
   String get displayName =>
@@ -329,6 +331,7 @@ class ConnectedDevice {
     bool? scheduleEnabled,
     String? scheduleStart,
     String? scheduleEnd,
+    List<int>? scheduleDays,
   }) {
     return ConnectedDevice(
       mac: mac ?? this.mac,
@@ -348,6 +351,7 @@ class ConnectedDevice {
       scheduleEnabled: scheduleEnabled ?? this.scheduleEnabled,
       scheduleStart: scheduleStart ?? this.scheduleStart,
       scheduleEnd: scheduleEnd ?? this.scheduleEnd,
+      scheduleDays: scheduleDays ?? this.scheduleDays,
     );
   }
 }

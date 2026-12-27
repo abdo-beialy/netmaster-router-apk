@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 
 import '../models/router_models.dart';
+import 'device_naming.dart';
 import 'oui_lookup.dart';
 import 'router_http.dart';
 
@@ -201,25 +202,21 @@ class LocalLanScanner {
         return la.compareTo(lb);
       });
 
-    for (final ip in sortedIps) {
-      final mac = ipToMac[ip] ?? 'IP-$ip';
-      final vendor = ipToMac.containsKey(ip) ? OuiLookup.lookupVendor(mac) : 'Connected Device';
-      String host = '';
-      try {
-        final rev = await InternetAddress(ip).reverse().timeout(const Duration(milliseconds: 250));
-        if (rev.host != ip) host = rev.host;
-      } catch (_) {}
-
-      devices.add(ConnectedDevice(
-        mac: mac,
-        ip: ip,
-        hostname: host.isNotEmpty ? host : (vendor != 'Unknown Device' ? vendor : 'Device $ip'),
-        vendor: vendor,
-        category: OuiLookup.inferCategory(host, vendor),
-        isOnline: true,
-        connectionType: 'Wi-Fi / LAN',
-      ));
-    }
+    final raw = <ConnectedDevice>[
+      for (final ip in sortedIps)
+        ConnectedDevice(
+          mac: ipToMac[ip] ?? 'IP-$ip',
+          ip: ip,
+          hostname: '',
+          vendor: ipToMac.containsKey(ip) ? OuiLookup.lookupVendor(ipToMac[ip]!) : '',
+          category: DeviceCategory.unknown,
+          isOnline: true,
+          connectionType: 'Wi-Fi / LAN',
+        ),
+    ];
+    // Resolve real names in parallel (reverse DNS + mDNS + NetBIOS),
+    // Arabic vendor label when nothing answers.
+    devices.addAll(await Future.wait(raw.map(DeviceNaming.enrich)));
 
     return devices;
   }
@@ -545,6 +542,107 @@ class DzsZnidFtthDriver extends RouterDriver {
         'Authorization': 'Basic ${base64Encode(utf8.encode('${profile.username}:${profile.password}'))}',
       };
 
+
+  static const wifiEndpoints = [
+    '/wlcfg.html', '/wlBasicCfg.html', '/wlsecurity.html', '/wlan.html',
+    '/wireless/basic.html', '/wireless.html', '/html/wlan.html',
+    '/cgi-bin/wireless.cgi', '/api/wireless', '/api/wifi', '/api/wlan',
+    '/GponForm/WirelessForm', '/basic.html', '/wifi.html',
+    '/config/wireless.html', '/net/wlan.html',
+  ];
+  static const dhcpEndpoints = [
+    '/dhcpinfo.html', '/dhcp.html', '/lan/dhcp.html', '/api/dhcp',
+    '/api/devices', '/api/clients', '/cgi-bin/dhcp.cgi',
+    '/GponForm/DhcpForm', '/status/dhcp.html', '/connected.html',
+  ];
+
+  /// Generic SSID/password extraction from Broadcom/Zhone JS pages,
+  /// JSON APIs, and HTML input values. Returns null when nothing real found.
+  static WifiConfig? parseWifiBody(String body) {
+    List<String> valuesFor(List<String> keys) {
+      final out = <String>[];
+      for (final key in keys) {
+        final patterns = [
+          RegExp('["\\x27]?$key["\\x27]?\\s*[:=]\\s*["\\x27]([^"\\x27]{1,64})["\\x27]', caseSensitive: false),
+          RegExp('name\\s*=\\s*["\\x27][^"\\x27]*$key[^"\\x27]*["\\x27][^>]*value\\s*=\\s*["\\x27]([^"\\x27]{1,64})["\\x27]', caseSensitive: false),
+          RegExp('value\\s*=\\s*["\\x27]([^"\\x27]{1,64})["\\x27][^>]*name\\s*=\\s*["\\x27][^"\\x27]*$key', caseSensitive: false),
+        ];
+        for (final re in patterns) {
+          for (final m in re.allMatches(body)) {
+            final v = m.group(1)!.trim();
+            if (v.isNotEmpty && !out.contains(v) && !v.contains('<') && v.toLowerCase() != 'ssid') out.add(v);
+          }
+        }
+        if (out.isNotEmpty) break;
+      }
+      return out;
+    }
+
+    final ssids = valuesFor(['wlSsid', 'wlSSID', 'ssid', 'networkName', 'wifiName', 'wlanName']);
+    if (ssids.isEmpty) return null;
+    final passes = valuesFor(['wlWpaPsk', 'wpaPsk', 'passphrase', 'wifiPassword', 'wlanPassword', 'psk']);
+    return WifiConfig(
+      loadedFromRouter: true,
+      ssid24: ssids.first,
+      password24: passes.isNotEmpty ? passes.first : null,
+      enabled24: true,
+      ssid5: ssids.length > 1 ? ssids[1] : null,
+      password5: passes.length > 1 ? passes[1] : (passes.isNotEmpty ? passes.first : null),
+      enabled5: ssids.length > 1,
+    );
+  }
+
+  bool _looksLikeLoginPage(String body) {
+    final lower = body.toLowerCase();
+    return lower.contains('type="password"') ||
+        lower.contains("type='password'") ||
+        (lower.contains('login') && lower.contains('password') && !lower.contains('ssid'));
+  }
+
+  /// Try JS/JSON login endpoints used by newer STC firmware (no HTML form).
+  Future<bool> _tryJsonLogin() async {
+    final user = profile.username;
+    final pass = profile.password;
+    final attempts = <(String, String, String)>[
+      ('/api/login', 'application/json', '{"username":"$user","password":"$pass"}'),
+      ('/api/auth/login', 'application/json', '{"username":"$user","password":"$pass"}'),
+      ('/cgi-bin/login.cgi', 'application/x-www-form-urlencoded',
+          'username=${Uri.encodeComponent(user)}&password=${Uri.encodeComponent(pass)}'),
+      ('/login.json', 'application/json', '{"user":"$user","pass":"$pass"}'),
+      ('/GponForm/LoginForm', 'application/x-www-form-urlencoded',
+          'XWebPageName=index&username=${Uri.encodeComponent(user)}&password=${Uri.encodeComponent(pass)}'),
+      ('/login.cgi', 'application/x-www-form-urlencoded',
+          'username=${Uri.encodeComponent(user)}&password=${Uri.encodeComponent(pass)}'),
+    ];
+    for (final (path, type, body) in attempts) {
+      try {
+        final res = await _http.post(_uri(path),
+            headers: {'Content-Type': type, 'Referer': '$_scheme://${profile.gatewayIp}/'},
+            body: body, timeout: const Duration(seconds: 4));
+        final lower = res.body.toLowerCase();
+        final rejected = lower.contains('incorrect') || lower.contains('invalid') ||
+            lower.contains('login fail') || lower.contains('wrong password') ||
+            lower.contains('"success":false') || lower.contains('"result":false');
+        if (res.isOk && !rejected && _http.cookieHeader.isNotEmpty) return true;
+        if (res.isOk && !rejected && (lower.contains('success') || lower.contains('token') || lower.contains('session'))) {
+          final tokenM = RegExp(r'"(?:token|sessionId|session)"\s*:\s*"([^"]+)"').firstMatch(res.body);
+          if (tokenM != null) _authHeaders = {'Authorization': 'Bearer ${tokenM.group(1)}'};
+          return true;
+        }
+      } catch (_) {}
+    }
+    // Basic auth header may simply be accepted on data endpoints.
+    try {
+      final res = await _http.get(_uri(wifiEndpoints.first), headers: _basicAuth,
+          timeout: const Duration(seconds: 4));
+      if (res.isOk && !_looksLikeLoginPage(res.body)) {
+        _authHeaders = _basicAuth;
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   @override
   Future<DriverAuthResult> connect() async {
     try {
@@ -615,22 +713,15 @@ class DzsZnidFtthDriver extends RouterDriver {
         );
       }
 
-      // 3. Fallback: try DZS GPON classic endpoints (/GponForm/LoginForm and /login.cgi)
-      for (final endpoint in ['/GponForm/LoginForm', '/login.cgi']) {
-        try {
-          final postRes = await _http.post(
-            _uri(endpoint),
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'Referer': '$_scheme://${profile.gatewayIp}/',
-            },
-            body: 'XWebPageName=index&username=${Uri.encodeComponent(profile.username)}&password=${Uri.encodeComponent(profile.password)}',
-          );
-          final lower = postRes.body.toLowerCase();
-          if (postRes.isOk && !lower.contains('incorrect') && !lower.contains('invalid') && !lower.contains('login fail')) {
-            return DriverAuthResult(success: true, message: 'Connected to DZS ZNID ($endpoint)');
-          }
-        } catch (_) {}
+      // 3. JS-driven STC firmware: no form, no auth header -> JSON/API login
+      if (await _tryJsonLogin()) {
+        return DriverAuthResult(success: true, message: 'Connected via API login ($_scheme)');
+      }
+      // Even if login is not confirmed, data endpoints may answer with
+      // basic auth; fetchWifiConfig/fetchDevices probe them directly.
+      _authHeaders = _basicAuth;
+      if (probe.isOk) {
+        return DriverAuthResult(success: true, message: 'Router reachable, probing data endpoints ($_scheme)');
       }
 
       return DriverAuthResult(
@@ -644,32 +735,60 @@ class DzsZnidFtthDriver extends RouterDriver {
 
   @override
   Future<List<ConnectedDevice>> fetchDevices() async {
-    try {
-      final res = await _http.get(_uri('/dhcpinfo.html'), headers: _headersFor('GET', '/dhcpinfo.html'));
-      final macRegex = RegExp(r'([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})');
-      final ipRegex = RegExp(r'\b192\.168\.\d{1,3}\.\d{1,3}\b');
-      final list = <ConnectedDevice>[];
-      for (final row in res.body.split('</tr>')) {
-        final macM = macRegex.firstMatch(row);
-        final ipM = ipRegex.firstMatch(row);
-        if (macM != null && ipM != null) {
-          final mac = macM.group(0)!.toUpperCase();
-          final ip = ipM.group(0)!;
-          final vendor = OuiLookup.lookupVendor(mac);
-          list.add(ConnectedDevice(
-            mac: mac,
-            ip: ip,
-            hostname: vendor,
-            vendor: vendor,
-            category: OuiLookup.inferCategory(vendor, vendor),
-            isOnline: true,
-            connectionType: 'Wi-Fi / LAN',
-          ));
+    for (final endpoint in dhcpEndpoints) {
+      try {
+        final res = await _http.get(_uri(endpoint),
+            headers: _headersFor('GET', endpoint), timeout: const Duration(seconds: 4));
+        if (!res.isOk || _looksLikeLoginPage(res.body)) continue;
+        final list = parseDhcpBody(res.body);
+        if (list.isNotEmpty) return await Future.wait(list.map(DeviceNaming.enrich));
+      } catch (_) {}
+    }
+    return LocalLanScanner.scanLocalSubnet(profile.gatewayIp);
+  }
+
+  /// Parse DHCP client tables / JSON: IP + MAC + hostname when the router
+  /// provides it (the real device name, e.g. "iPhone-Abd", "LivingRoomTV").
+  static List<ConnectedDevice> parseDhcpBody(String body) {
+    final macRegex = RegExp(r'([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})');
+    final ipRegex = RegExp(r'\b192\.168\.\d{1,3}\.\d{1,3}\b');
+    final list = <ConnectedDevice>[];
+    final seen = <String>{};
+    // Split into rows/objects so hostname stays with its own IP/MAC.
+    final chunks = body.split(RegExp(r'</tr>|\},\s*\{|\n'));
+    for (final row in chunks) {
+      final macM = macRegex.firstMatch(row);
+      final ipM = ipRegex.firstMatch(row);
+      if (macM == null || ipM == null) continue;
+      final mac = macM.group(0)!.toUpperCase().replaceAll('-', ':');
+      final ip = ipM.group(0)!;
+      if (!seen.add(mac)) continue;
+      String host = '';
+      final jsonHost = RegExp(r'"(?:hostname|hostName|name|deviceName|clientName)"\s*:\s*"([^"]{1,64})"').firstMatch(row);
+      if (jsonHost != null) {
+        host = jsonHost.group(1)!.trim();
+      } else {
+        for (final m in RegExp(r'<td[^>]*>\s*([^<]{1,48})\s*</td>').allMatches(row)) {
+          final t = m.group(1)!.trim();
+          if (t.isEmpty || macRegex.hasMatch(t) || ipRegex.hasMatch(t)) continue;
+          if (RegExp(r'^[\d\.:-]+$').hasMatch(t)) continue;
+          if (['hostname','host name','mac address','ip address','name'].contains(t.toLowerCase())) continue;
+          host = t;
+          break;
         }
       }
-      if (list.isNotEmpty) return list;
-    } catch (_) {}
-    return LocalLanScanner.scanLocalSubnet(profile.gatewayIp);
+      final vendor = OuiLookup.lookupVendor(mac);
+      list.add(ConnectedDevice(
+        mac: mac,
+        ip: ip,
+        hostname: DeviceNaming.isUsableName(host, ip) ? DeviceNaming.cleanName(host) : '',
+        vendor: vendor,
+        category: OuiLookup.inferCategory(host, vendor),
+        isOnline: true,
+        connectionType: 'Wi-Fi / LAN',
+      ));
+    }
+    return list;
   }
 
   @override
@@ -693,21 +812,25 @@ class DzsZnidFtthDriver extends RouterDriver {
 
   @override
   Future<WifiConfig> fetchWifiConfig() async {
-    try {
-      final res = await _http.get(_uri('/wlcfg.html'), headers: _headersFor('GET', '/wlcfg.html'));
-      if (!res.isOk) return const WifiConfig(loadedFromRouter: false);
-      final ssidM = RegExp(r'wlSsid\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(res.body);
-      final passM = RegExp(r'wlWpaPsk\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(res.body);
-      if (ssidM == null) return const WifiConfig(loadedFromRouter: false);
-      return WifiConfig(
-        loadedFromRouter: true,
-        ssid24: ssidM.group(1),
-        password24: passM?.group(1),
-        enabled24: true,
-      );
-    } catch (_) {
-      return const WifiConfig(loadedFromRouter: false);
+    // Make sure we attempted login at least once (JS firmware has no form).
+    if (_authHeaders.isEmpty && _digestChallenge == null) {
+      try {
+        _scheme = await _http.detectScheme(profile.gatewayIp);
+        await _tryJsonLogin();
+      } catch (_) {}
     }
+    for (final endpoint in wifiEndpoints) {
+      for (final headers in [_headersFor('GET', endpoint), _basicAuth]) {
+        try {
+          final res = await _http.get(_uri(endpoint), headers: headers,
+              timeout: const Duration(seconds: 4));
+          if (!res.isOk || _looksLikeLoginPage(res.body)) continue;
+          final parsed = parseWifiBody(res.body);
+          if (parsed != null) return parsed;
+        } catch (_) {}
+      }
+    }
+    return const WifiConfig(loadedFromRouter: false);
   }
 
   @override

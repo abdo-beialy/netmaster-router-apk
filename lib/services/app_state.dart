@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/router_models.dart';
+import 'device_naming.dart';
 import 'router_driver.dart';
 
 class SpeedTestResult {
@@ -59,6 +60,8 @@ class AppState extends ChangeNotifier {
   Map<String, String> _customNames = {};
   Set<String> _trustedMacs = {};
   Map<String, Map<String, dynamic>> _schedules = {};
+  Timer? _scheduleTimer;
+  final Set<String> _scheduleBlockedMacs = {};
 
   bool _isRunningSpeedTest = false;
   SpeedTestResult? _lastSpeedTest;
@@ -113,6 +116,8 @@ class AppState extends ChangeNotifier {
       _schedules = decoded.map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
     }
 
+    _scheduleTimer?.cancel();
+    _scheduleTimer = Timer.periodic(const Duration(minutes: 1), (_) => enforceSchedules());
     final profilesRaw = prefs.getString(_kProfilesKey);
     if (profilesRaw != null) {
       final list = jsonDecode(profilesRaw) as List;
@@ -254,7 +259,9 @@ class AppState extends ChangeNotifier {
     if (_driver == null) return;
     try {
       final rawDevices = await _driver!.fetchDevices();
-      _devices = rawDevices.map(_applyLocalMetadata).toList();
+      final enriched = await Future.wait(rawDevices.map(DeviceNaming.enrich));
+      _devices = enriched.map(_applyLocalMetadata).toList();
+      await enforceSchedules();
       _lineStats = await _driver!.fetchLineStats();
       await refreshWifiConfig();
       if (capabilities.supportsSms) {
@@ -289,6 +296,9 @@ class AppState extends ChangeNotifier {
       scheduleEnabled: sched != null ? (sched['enabled'] as bool? ?? d.scheduleEnabled) : d.scheduleEnabled,
       scheduleStart: sched != null ? (sched['start'] as String? ?? d.scheduleStart) : d.scheduleStart,
       scheduleEnd: sched != null ? (sched['end'] as String? ?? d.scheduleEnd) : d.scheduleEnd,
+      scheduleDays: sched != null
+          ? ((sched['days'] as List?)?.map((e) => (e as num).toInt()).toList() ?? d.scheduleDays)
+          : d.scheduleDays,
     );
   }
 
@@ -314,6 +324,7 @@ class AppState extends ChangeNotifier {
     required bool scheduleEnabled,
     required String scheduleStart,
     required String scheduleEnd,
+    List<int> scheduleDays = const [],
   }) async {
     final prefs = await SharedPreferences.getInstance();
 
@@ -335,6 +346,7 @@ class AppState extends ChangeNotifier {
       'enabled': scheduleEnabled,
       'start': scheduleStart,
       'end': scheduleEnd,
+      'days': scheduleDays,
     };
     await prefs.setString(_kSchedulesKey, jsonEncode(_schedules));
 
@@ -354,11 +366,68 @@ class AppState extends ChangeNotifier {
                 scheduleEnabled: scheduleEnabled,
                 scheduleStart: scheduleStart,
                 scheduleEnd: scheduleEnd,
+                scheduleDays: scheduleDays,
               )
             : d)
         .toList();
     notifyListeners();
     return qosApplied;
+  }
+
+
+  /// Parental schedule: is [now] inside the device's cut-off window?
+  static bool isInScheduleWindow({
+    required bool enabled,
+    required String start,
+    required String end,
+    required List<int> days,
+    required DateTime now,
+  }) {
+    if (!enabled) return false;
+    int mins(String t) {
+      final p = t.split(':');
+      return (int.tryParse(p.first) ?? 0) * 60 + (p.length > 1 ? int.tryParse(p[1]) ?? 0 : 0);
+    }
+    final s = mins(start), e = mins(end), n = now.hour * 60 + now.minute;
+    bool dayOk(DateTime d) => days.isEmpty || days.contains(d.weekday);
+    if (s == e) return false;
+    if (s < e) return dayOk(now) && n >= s && n < e;
+    // Overnight window (e.g. 23:00-07:00): evening part belongs to today,
+    // after-midnight part belongs to yesterday's schedule day.
+    if (n >= s) return dayOk(now);
+    if (n < e) return dayOk(now.subtract(const Duration(days: 1)));
+    return false;
+  }
+
+  /// App-side enforcement: while the app runs (and on every refresh) it
+  /// blocks/unblocks scheduled devices through the router MAC filter.
+  /// Honest limit: if the app is killed, the last state stays until reopened.
+  Future<void> enforceSchedules() async {
+    if (_driver == null || _devices.isEmpty) return;
+    final now = DateTime.now();
+    var changed = false;
+    for (final d in _devices) {
+      final inWindow = isInScheduleWindow(
+        enabled: d.scheduleEnabled, start: d.scheduleStart,
+        end: d.scheduleEnd, days: d.scheduleDays, now: now);
+      if (inWindow && !d.isBlocked) {
+        if (await _driver!.setDeviceBlocked(d.mac, true)) {
+          _scheduleBlockedMacs.add(d.mac);
+          changed = true;
+        }
+      } else if (!inWindow && d.isBlocked && _scheduleBlockedMacs.contains(d.mac)) {
+        if (await _driver!.setDeviceBlocked(d.mac, false)) {
+          _scheduleBlockedMacs.remove(d.mac);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      _devices = _devices
+          .map((d) => d.copyWith(isBlocked: _scheduleBlockedMacs.contains(d.mac) ? true : d.isBlocked))
+          .toList();
+      notifyListeners();
+    }
   }
 
   Future<bool> saveWifiConfig(WifiConfig config) async {

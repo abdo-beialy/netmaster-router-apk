@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netmaster_router/models/router_models.dart';
 import 'package:netmaster_router/services/app_state.dart';
+import 'package:netmaster_router/services/device_naming.dart';
 import 'package:netmaster_router/services/gateway_detector.dart';
 import 'package:netmaster_router/services/oui_lookup.dart';
 import 'package:netmaster_router/services/router_driver.dart';
@@ -177,5 +178,48 @@ void main() {
   test('OUI vendor lookup works for common devices', () {
     expect(OuiLookup.lookupVendor('A4:83:E7:2B:91:04'), 'Apple');
     expect(OuiLookup.inferCategory('PlayStation-5', 'Sony PlayStation'), DeviceCategory.console);
+  });
+
+  test('Update fallback version matches pubspec release (no update loop)', () {
+    expect(AppUpdateService.currentVersion, '1.0.8');
+    expect(AppUpdateService.isNewerVersion('1.0.8', AppUpdateService.currentVersion), isFalse);
+  });
+
+  test('DZS wifi parser reads Broadcom JS vars and JSON', () {
+    final a = DzsZnidFtthDriver.parseWifiBody(
+        "var wlSsid='Beialy'; var wlWpaPsk='secret123'; var wlSsid='Beialy-5G';");
+    expect(a?.ssid24, 'Beialy');
+    expect(a?.password24, 'secret123');
+    final b = DzsZnidFtthDriver.parseWifiBody(
+        '{"ssid":"HomeNet","wifiPassword":"pass1234"}');
+    expect(b?.ssid24, 'HomeNet');
+    expect(b?.password24, 'pass1234');
+    expect(DzsZnidFtthDriver.parseWifiBody('<html>login password</html>'), isNull);
+  });
+
+  test('DZS DHCP parser keeps real hostname with IP/MAC', () {
+    final list = DzsZnidFtthDriver.parseDhcpBody(
+        '<tr><td>iPhone-Abd</td><td>192.168.100.4</td><td>AA:BB:CC:DD:EE:FF</td></tr>'
+        '<tr><td>LivingRoomTV</td><td>192.168.100.9</td><td>11:22:33:44:55:66</td></tr>');
+    expect(list.length, 2);
+    expect(list.first.hostname, 'iPhone-Abd');
+    expect(list.last.hostname, 'LivingRoomTV');
+  });
+
+  test('Device naming Arabic fallback, never Connected Device', () {
+    expect(DeviceNaming.arabicLabel('Samsung', DeviceCategory.tv), 'تلفزيون Samsung');
+    expect(DeviceNaming.arabicLabel('Unknown Device', DeviceCategory.unknown), 'جهاز');
+    expect(DeviceNaming.isUsableName('Connected Device', '192.168.100.4'), isFalse);
+    expect(DeviceNaming.cleanName('LivingRoomTV.local'), 'LivingRoomTV');
+  });
+
+  test('Parental schedule window incl overnight and days', () {
+    bool w(DateTime now, {List<int> days = const []}) => AppState.isInScheduleWindow(
+        enabled: true, start: '23:00', end: '07:00', days: days, now: now);
+    expect(w(DateTime(2026, 12, 27, 23, 30)), isTrue); // Sunday night
+    expect(w(DateTime(2026, 12, 28, 6, 0)), isTrue); // after midnight
+    expect(w(DateTime(2026, 12, 28, 12, 0)), isFalse);
+    expect(w(DateTime(2026, 12, 27, 23, 30), days: [1]), isFalse); // Mon only
+    expect(w(DateTime(2026, 12, 28, 6, 0), days: [7]), isTrue); // Sun schedule spills
   });
 }

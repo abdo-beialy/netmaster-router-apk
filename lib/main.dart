@@ -58,11 +58,13 @@ class _MainShellState extends State<MainShell> {
   int _tabIndex = 0;
   AppUpdateInfo? _availableUpdate;
   bool _checkingUpdate = false;
+  String _installedVersion = AppUpdateService.currentVersion;
   double? _updateProgress;
 
   @override
   void initState() {
     super.initState();
+    AppUpdateService.installedVersion().then((v) { if (mounted) setState(() => _installedVersion = v); });
     _checkForUpdate(silent: true);
   }
 
@@ -80,8 +82,8 @@ class _MainShellState extends State<MainShell> {
         SnackBar(
           content: Text(
             widget.state.isArabic
-                ? 'أنت تستخدم أحدث نسخة (v${AppUpdateService.currentVersion})'
-                : 'You are on the latest version (v${AppUpdateService.currentVersion})',
+                ? 'أنت تستخدم أحدث نسخة (v${_installedVersion})'
+                : 'You are on the latest version (v${_installedVersion})',
           ),
         ),
       );
@@ -136,6 +138,7 @@ class _MainShellState extends State<MainShell> {
         updateProgress: _updateProgress,
         onCheckUpdate: () => _checkForUpdate(silent: false),
         onInstallUpdate: _installUpdate,
+        installedVersion: _installedVersion,
       ),
     ];
 

@@ -8,7 +8,7 @@ import '../theme/app_theme.dart';
 /// Main Home + Devices screen (Tab 1).
 /// Clean TP-Link Tether style: router name + green status dot on top,
 /// large connected devices count with simple explanation, then the device list directly.
-class HomeDevicesScreen extends StatelessWidget {
+class HomeDevicesScreen extends StatefulWidget {
   final AppState state;
   final AppUpdateInfo? availableUpdate;
   final double? updateProgress;
@@ -21,6 +21,18 @@ class HomeDevicesScreen extends StatelessWidget {
     required this.updateProgress,
     required this.onInstallUpdate,
   });
+
+  @override
+  State<HomeDevicesScreen> createState() => _HomeDevicesScreenState();
+}
+
+class _HomeDevicesScreenState extends State<HomeDevicesScreen> {
+  String _filter = 'all'; // all | online | blocked | unknown (restored from v1)
+
+  AppState get state => widget.state;
+  AppUpdateInfo? get availableUpdate => widget.availableUpdate;
+  double? get updateProgress => widget.updateProgress;
+  VoidCallback get onInstallUpdate => widget.onInstallUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -160,10 +172,31 @@ class HomeDevicesScreen extends StatelessWidget {
             ),
           ),
 
+          // Dashboard counts (restored from v1): online / blocked / unknown
+          Container(
+            color: AppColors.surface,
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+            child: Row(
+              children: [
+                _CountChip(label: s.filterOnline, count: state.onlineCount, color: AppColors.success,
+                    selected: _filter == 'online', onTap: () => setState(() => _filter = 'online')),
+                const SizedBox(width: 8),
+                _CountChip(label: s.filterBlocked, count: state.blockedCount, color: AppColors.danger,
+                    selected: _filter == 'blocked', onTap: () => setState(() => _filter = 'blocked')),
+                const SizedBox(width: 8),
+                _CountChip(label: s.filterUnknown, count: state.unknownDevices.length, color: AppColors.warning,
+                    selected: _filter == 'unknown', onTap: () => setState(() => _filter = 'unknown')),
+                const SizedBox(width: 8),
+                _CountChip(label: s.filterAll, count: state.devices.length, color: AppColors.primary,
+                    selected: _filter == 'all', onTap: () => setState(() => _filter = 'all')),
+              ],
+            ),
+          ),
+
           const Divider(height: 1, color: AppColors.border),
 
           // Device list immediately visible (single clean row per device)
-          if (state.devices.isEmpty)
+          if (_filteredDevices.isEmpty)
             Padding(
               padding: const EdgeInsets.all(32),
               child: Center(
@@ -179,13 +212,13 @@ class HomeDevicesScreen extends StatelessWidget {
               color: AppColors.surface,
               child: Column(
                 children: [
-                  for (var i = 0; i < state.devices.length; i++) ...[
+                  for (var i = 0; i < _filteredDevices.length; i++) ...[
                     _SingleLineDeviceRow(
-                      device: state.devices[i],
+                      device: _filteredDevices[i],
                       state: state,
-                      onOpenControl: () => _openDeviceSheet(context, state.devices[i]),
+                      onOpenControl: () => _openDeviceSheet(context, _filteredDevices[i]),
                     ),
-                    if (i < state.devices.length - 1)
+                    if (i < _filteredDevices.length - 1)
                       const Divider(height: 1, indent: 24, endIndent: 24, color: AppColors.border),
                   ],
                 ],
@@ -198,6 +231,13 @@ class HomeDevicesScreen extends StatelessWidget {
     );
   }
 
+  List<ConnectedDevice> get _filteredDevices => state.devices.where((d) {
+        if (_filter == 'online') return d.isOnline && !d.isBlocked;
+        if (_filter == 'blocked') return d.isBlocked;
+        if (_filter == 'unknown') return !d.isTrusted && !d.isBlocked;
+        return true;
+      }).toList();
+
   void _openDeviceSheet(BuildContext context, ConnectedDevice device) {
     showModalBottomSheet(
       context: context,
@@ -205,6 +245,37 @@ class HomeDevicesScreen extends StatelessWidget {
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (_) => _DeviceSpeedAndBlockSheet(device: device, state: state),
+    );
+  }
+}
+
+class _CountChip extends StatelessWidget {
+  final String label;
+  final int count;
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+  const _CountChip({required this.label, required this.count, required this.color,
+      required this.selected, required this.onTap});
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(
+            color: selected ? color.withValues(alpha: 0.12) : AppColors.background,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: selected ? color : AppColors.border),
+          ),
+          child: Column(children: [
+            Text('$count', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: color)),
+            Text(label, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -226,9 +297,14 @@ class _SingleLineDeviceRow extends StatelessWidget {
     final isAr = state.isArabic;
 
     final subtitleParts = <String>[
+      device.ip,
+      if (device.mac.contains(':')) device.mac,
       if (device.isBlocked) s.blocked,
-      if (!device.isBlocked && device.downloadLimitMbps > 0) '${device.downloadLimitMbps} Mbps',
-      if (!device.isBlocked && device.downloadLimitMbps == 0) device.ip,
+      if (!device.isBlocked && device.currentDownMbps != null)
+        '↓ ${device.currentDownMbps!.toStringAsFixed(1)} Mbps',
+      if (!device.isBlocked && device.downloadLimitMbps > 0)
+        '${isAr ? 'حد' : 'Cap'} ↓${device.downloadLimitMbps}/↑${device.uploadLimitMbps} Mbps',
+      if (device.scheduleEnabled) '⏰ ${device.scheduleStart}-${device.scheduleEnd}',
     ];
 
     return InkWell(
@@ -313,6 +389,10 @@ class _DeviceSpeedAndBlockSheetState extends State<_DeviceSpeedAndBlockSheet> {
   late TextEditingController _nameCtrl;
   late double _downLimit;
   late double _upLimit;
+  late bool _scheduleEnabled;
+  late TimeOfDay _scheduleStart;
+  late TimeOfDay _scheduleEnd;
+  late Set<int> _scheduleDays;
 
   @override
   void initState() {
@@ -320,7 +400,22 @@ class _DeviceSpeedAndBlockSheetState extends State<_DeviceSpeedAndBlockSheet> {
     _nameCtrl = TextEditingController(text: widget.device.customName ?? widget.device.hostname);
     _downLimit = widget.device.downloadLimitMbps.toDouble();
     _upLimit = widget.device.uploadLimitMbps.toDouble();
+    _scheduleEnabled = widget.device.scheduleEnabled;
+    _scheduleStart = _parseTime(widget.device.scheduleStart);
+    _scheduleEnd = _parseTime(widget.device.scheduleEnd);
+    _scheduleDays = widget.device.scheduleDays.toSet();
   }
+
+  static TimeOfDay _parseTime(String t) {
+    final parts = t.split(':');
+    return TimeOfDay(
+      hour: int.tryParse(parts.first) ?? 23,
+      minute: parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0,
+    );
+  }
+
+  String _fmt(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   @override
   void dispose() {
@@ -389,6 +484,85 @@ class _DeviceSpeedAndBlockSheetState extends State<_DeviceSpeedAndBlockSheet> {
               divisions: 10,
               onChanged: (v) => setState(() => _upLimit = v),
             ),
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(s.parentalSchedule,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      Text(s.scheduleDesc, style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: _scheduleEnabled,
+                  onChanged: (v) => setState(() => _scheduleEnabled = v),
+                ),
+              ],
+            ),
+            if (_scheduleEnabled) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () async {
+                        final t = await showTimePicker(context: context, initialTime: _scheduleStart);
+                        if (t != null) setState(() => _scheduleStart = t);
+                      },
+                      child: Text('${widget.state.isArabic ? 'من' : 'From'} ${_fmt(_scheduleStart)}'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () async {
+                        final t = await showTimePicker(context: context, initialTime: _scheduleEnd);
+                        if (t != null) setState(() => _scheduleEnd = t);
+                      },
+                      child: Text('${widget.state.isArabic ? 'إلى' : 'To'} ${_fmt(_scheduleEnd)}'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final (day, label) in [
+                    (6, widget.state.isArabic ? 'السبت' : 'Sat'),
+                    (7, widget.state.isArabic ? 'الأحد' : 'Sun'),
+                    (1, widget.state.isArabic ? 'الاثنين' : 'Mon'),
+                    (2, widget.state.isArabic ? 'الثلاثاء' : 'Tue'),
+                    (3, widget.state.isArabic ? 'الأربعاء' : 'Wed'),
+                    (4, widget.state.isArabic ? 'الخميس' : 'Thu'),
+                    (5, widget.state.isArabic ? 'الجمعة' : 'Fri'),
+                  ])
+                    FilterChip(
+                      label: Text(label, style: const TextStyle(fontSize: 12.5)),
+                      selected: _scheduleDays.isEmpty || _scheduleDays.contains(day),
+                      onSelected: (sel) => setState(() {
+                        if (_scheduleDays.isEmpty) {
+                          _scheduleDays = {1, 2, 3, 4, 5, 6, 7};
+                        }
+                        sel ? _scheduleDays.add(day) : _scheduleDays.remove(day);
+                        if (_scheduleDays.length == 7) _scheduleDays = {};
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                widget.state.isArabic
+                    ? 'يُطبق القطع من التطبيق عبر حظر الجهاز في الراوتر أثناء تشغيل التطبيق، ويُرفع تلقائياً بعد انتهاء الوقت.'
+                    : 'Applied by the app via router MAC block while the app runs; lifted automatically after the window.',
+                style: const TextStyle(fontSize: 12.5, color: AppColors.warning),
+              ),
+            ],
             const SizedBox(height: 20),
             SizedBox(
               width: double.infinity,
@@ -401,10 +575,12 @@ class _DeviceSpeedAndBlockSheetState extends State<_DeviceSpeedAndBlockSheet> {
                     isTrusted: true,
                     downloadLimitMbps: _downLimit.round(),
                     uploadLimitMbps: _upLimit.round(),
-                    scheduleEnabled: widget.device.scheduleEnabled,
-                    scheduleStart: widget.device.scheduleStart,
-                    scheduleEnd: widget.device.scheduleEnd,
+                    scheduleEnabled: _scheduleEnabled,
+                    scheduleStart: _fmt(_scheduleStart),
+                    scheduleEnd: _fmt(_scheduleEnd),
+                    scheduleDays: _scheduleDays.toList()..sort(),
                   );
+                  await widget.state.enforceSchedules();
                   if (context.mounted) {
                     Navigator.pop(context);
                     if (!ok) {
