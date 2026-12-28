@@ -7,7 +7,6 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import '../models/router_models.dart';
-import 'device_naming.dart';
 import 'dzs_driver.dart';
 import 'oui_lookup.dart';
 import 'router_http.dart';

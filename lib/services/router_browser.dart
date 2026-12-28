@@ -211,14 +211,14 @@ class RouterWebBrowser implements RouterBrowser {
     const owner = (e) => find(e.value + ' ' + (e.closest('tr') || e).textContent);
     const read = () => {
       const w = page(), d = w.document;
-      const modes = [...String(w.modeClick).matchAll(/wlFltMacMode=(\\w+)/g)].map((m) => m[1].toLowerCase());
+      const modes = [...String(w.modeClick).matchAll(/wlFltMacMode=(\\w+)/g)].map((m) => m[1].toLowerCase()).map((m) => m.startsWith('deny') ? 'deny' : m);
       const names = modes.length === 3 ? modes : ['disabled', 'allow', 'deny'];
       const radios = [...d.querySelectorAll('input[name=wlFltMacMode]')];
       const ticks = [...d.querySelectorAll('input[name=rml]')];
       const table = d.getElementById('macfilter');
       const macs = [...new Set([...ticks.flatMap(owner), ...find(table ? table.textContent : '')])];
       const mode = names[radios.findIndex((r) => r.checked)] || 'unknown';
-      return { mode, deny: radios[names.findIndex((m) => m.startsWith('deny'))], ticks, macs, others: macs.filter((m) => m !== mac) };
+      return { mode, deny: radios[names.indexOf('deny')], ticks, macs, others: macs.filter((m) => m !== mac) };
     };
     const press = async (n, step, act) => {
       const from = loads;
@@ -250,11 +250,11 @@ class RouterWebBrowser implements RouterBrowser {
           const now = read();
           if (now.mode === 'allow') throw n + ' is set to let in only the devices on its list';
           if (now.mode !== 'deny') now.others.forEach((m) => old.add(m));
-          else break;
         }
         if (old.size) return { done: [], refused, old: [...old], trace: 'a switched-off list has other devices' };
       }
-      for (const n of names) {
+      // The last network looked at is still open, so it goes first.
+      for (const n of [...names].reverse()) {
         await go(n);
         let now = read();
         if (now.mode === 'allow') throw n + ' is set to let in only the devices on its list';
@@ -282,8 +282,11 @@ class RouterWebBrowser implements RouterBrowser {
             // Same press, saved for good the way the page saves a new MAC.
             now = await press(n, 'on+save', (w) => {
               const deny = read().deny, was = w.modeClick;
-              const code = String(was);
-              if (!code.includes('wlSyncNvram')) w.eval('modeClick = ' + code.replace(/(loc\\s*\\+=\\s*['"]&sessionKey)/, "loc += '&wlSyncNvram=1'; \$1"));
+              const code = String(was), key = /(\\w+)(\\s*\\+=\\s*['"]&sessionKey)/;
+              if (!code.includes('wlSyncNvram')) {
+                if (key.test(code)) w.eval('modeClick = ' + code.replace(key, "\$1 += '&wlSyncNvram=1'; \$1\$2"));
+                else trace.push(n + ' has no place to ask for saving');
+              }
               deny.click();
             });
             await open();

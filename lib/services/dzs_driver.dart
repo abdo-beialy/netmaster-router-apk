@@ -108,7 +108,7 @@ class MacFilterPage {
           .map((m) => m.group(1)!)
           .toSet()
           .toList(),
-      mode?.toLowerCase(),
+      mode == null ? null : (mode.toLowerCase().startsWith('deny') ? 'deny' : mode.toLowerCase()),
       extractMacs(page),
     );
   }
