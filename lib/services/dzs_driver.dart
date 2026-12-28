@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import '../models/router_models.dart';
 import 'device_naming.dart';
+import 'device_details.dart';
 import 'house_dns.dart';
 import 'oui_lookup.dart';
 import 'router_driver.dart';
@@ -171,13 +172,16 @@ abstract class RouterBrowser {
   /// Fills the page's form and saves it. Throws the router's own words when
   /// it refuses.
   Future<void> fill(String path, List<PageField> fields, {String? network});
+
+  /// What the page's own scripts ask the router while it is open.
+  Future<List<PageCall>> watch(String path);
   void close();
 }
 
 /// DZS ZNID fiber routers, written from the real pages of the
 /// ZNID-GPON-2428B1 that STC installs. It allows one session at a time, so
 /// requests run one by one and the session is given back when idle.
-class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, TrafficCounter {
+class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, TrafficCounter, DeviceDetailSource {
   final RouterHttpClient _http = RouterHttpClient();
   String _scheme = 'https';
   String? _digest;
@@ -840,6 +844,44 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
           await _pageAgain(_wifiPage(0));
         } catch (_) {}
       });
+
+  // ---- details of each device ----
+
+  @override
+  Future<DeviceDetails> fetchDeviceDetails() async {
+    final pages = <String, List<PageCall>>{}, failed = <String>[];
+    for (final path in ['/wlvis/metrics.asp', '/wlvis/channelcapacity.asp']) {
+      try {
+        // One page per turn, so that a tap elsewhere does not wait for both.
+        pages[path] = await _alone(() async {
+          if (!_viaBrowser) throw StateError('router page not open');
+          return _browser!.watch(path);
+        });
+      } catch (e) {
+        failed.add('$path: $e'.replaceFirst('Bad state: ', ''));
+      }
+    }
+    if (pages.isEmpty) throw StateError(failed.join('\n'));
+    final notes = StringBuffer(failed.join('\n'));
+    for (final path in ['/wlvis/matrics.js', '/wlvis/common.js', '/wlvis/channelcapacity.js']) {
+      try {
+        notes.writeln('\n$path\n${requestLines(await _alone(() => _page(path)))}');
+      } catch (_) {}
+    }
+    return DeviceDetails.from(pages, notes: '$notes');
+  }
+
+  /// The lines of a page's script that ask for data or name its fields.
+  static String requestLines(String js) {
+    final out = js
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.length > 3 && l.length < 300 && !l.startsWith('//'))
+        .where((l) => RegExp(r'\bReq\b|json|station|\bsta|mac|byte|rate|usage|util|rssi|started|enable', caseSensitive: false).hasMatch(l))
+        .toSet()
+        .join('\n');
+    return out.length > 14000 ? out.substring(0, 14000) : out;
+  }
 
   // ---- usage ----
 
