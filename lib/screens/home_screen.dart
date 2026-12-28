@@ -67,10 +67,8 @@ class HomeScreen extends StatelessWidget {
               icon: Icons.system_update_rounded,
               color: c.accent,
               title: t('نسخة ${update.info!.latestVersion} جاهزة', 'Version ${update.info!.latestVersion} is ready'),
-              action: update.progress == null
-                  ? t('حدّث دلوقتي', 'Update now')
-                  : t('بينزل ${(update.progress! * 100).round()}%', 'Downloading ${(update.progress! * 100).round()}%'),
-              onAction: update.progress == null ? update.install : null,
+              action: t('حدّث دلوقتي', 'Update now'),
+              onAction: update.install,
             ),
             gap,
           ],
@@ -156,8 +154,8 @@ class HomeScreen extends StatelessWidget {
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(t('مواقع البيت كله', 'Sites for the whole house'), style: context.text.titleMedium),
-                    Text(t('اقفل تيك توك والسوشيال أو المواقع الإباحية', 'Block TikTok and social media, or adult sites'),
+                    Text(t('DNS وقفل المواقع', 'DNS and site blocking'), style: context.text.titleMedium),
+                    Text(t('جوجل وكلاودفلير وغيرهم، أو اقفل تيك توك', 'Google, Cloudflare and more, or block TikTok'),
                         style: context.text.bodySmall),
                   ]),
                 ),

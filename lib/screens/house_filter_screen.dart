@@ -23,6 +23,7 @@ class _HouseFilterScreenState extends State<HouseFilterScreen> {
   void initState() {
     super.initState();
     widget.state.refreshHouseFilter();
+    widget.state.measureDns();
   }
 
   Future<void> _choose(HouseFilter f) async {
@@ -54,12 +55,13 @@ class _HouseFilterScreenState extends State<HouseFilterScreen> {
       _good = r == HouseFilterResult.done || r == HouseFilterResult.saved;
       _said = switch (r) {
         HouseFilterResult.done when f == HouseFilter.off => t('رجع زي ما كان.', 'Back to how it was.'),
+        HouseFilterResult.done when !f.blocks => t('الراوتر اتنقل عليه.', 'The router uses it now.'),
         HouseFilterResult.done => t('اشتغل، والراوتر بقى بيقفلها. التطبيقات المفتوحة ممكن تاخد كام دقيقة.',
             'It works: the router blocks them now. Open apps may take a few minutes.'),
         HouseFilterResult.saved => t('اتحفظ على الراوتر، بس لسه مبانش. استنى كام دقيقة وجرّب من أي موبايل.',
             'Saved on the router, but it does not show yet. Wait a few minutes and try from any phone.'),
-        HouseFilterResult.noAnswer => t('خدمة القفل مش بترد من شبكتك، فمغيرتش حاجة.',
-            'The blocking service does not answer from your network, so nothing was changed.'),
+        HouseFilterResult.noAnswer => t('الـ DNS ده مش بيرد من شبكتك، فمغيرتش حاجة.',
+            'This DNS does not answer from your network, so nothing was changed.'),
         HouseFilterResult.notBlocked => t('الخدمة بترد بس مش بتقفل الموقع من شبكتك، فمغيرتش حاجة.',
             'The service answers but does not block the site from your network, so nothing was changed.'),
         HouseFilterResult.undone => t('المواقع بطلت تفتح بعد التغيير، فرجّعت الراوتر زي ما كان.',
@@ -85,7 +87,18 @@ class _HouseFilterScreenState extends State<HouseFilterScreen> {
                 contentPadding: const EdgeInsetsDirectional.fromSTEB(20, 10, 16, 10),
                 leading: Icon(icon, color: now == f ? c.accent : c.ink3),
                 title: Text(title, style: context.text.titleMedium),
-                subtitle: Text(body, style: context.text.bodySmall),
+                subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(body, style: context.text.bodySmall),
+                  if (f != HouseFilter.off)
+                    Text(
+                        !state.dnsTimes.containsKey(f)
+                            ? '\u2066${f.primary}\u2069'
+                            : state.dnsTimes[f] == null
+                                ? '\u2066${f.primary}\u2069 · ${t('مش بيرد من شبكتك', 'no answer from your network')}'
+                                : '\u2066${f.primary}\u2069 · ${t('بيرد في \u2066${state.dnsTimes[f]} ms\u2069', 'answers in ${state.dnsTimes[f]} ms')}',
+                        style: context.text.bodySmall?.copyWith(
+                            fontSize: 12, color: state.dnsTimes.containsKey(f) && state.dnsTimes[f] == null ? c.warn : c.ink3)),
+                ]),
                 trailing: _busy == f
                     ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.5))
                     : now == f
@@ -94,7 +107,7 @@ class _HouseFilterScreenState extends State<HouseFilterScreen> {
                 onTap: _busy != null || now == null || now == f ? null : () => _choose(f),
               );
           return Scaffold(
-            appBar: AppBar(title: Text(t('مواقع البيت كله', 'Sites for the whole house'))),
+            appBar: AppBar(title: Text(t('DNS وقفل المواقع', 'DNS and site blocking'))),
             body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 32), children: [
               if (now == null) ...[
                 Panel(
@@ -111,9 +124,20 @@ class _HouseFilterScreenState extends State<HouseFilterScreen> {
               Panel(
                 padding: EdgeInsets.zero,
                 child: Column(children: [
-                  choice(HouseFilter.off, Icons.public_rounded, t('كله مفتوح', 'Everything open'),
-                      t('زي ما شركة النت عاملاه', 'As your provider set it')),
-                  const Divider(indent: 20),
+                  choice(HouseFilter.off, Icons.home_rounded, t('زي ما كان', 'As it was'), t('إعداد شركة النت', 'Your provider\'s setting')),
+                  for (final (f, icon, title, body) in [
+                    (HouseFilter.google, Icons.public_rounded, t('جوجل', 'Google'), t('الأشهر، من غير قفل', 'The best known, blocks nothing')),
+                    (HouseFilter.cloudflare, Icons.bolt_rounded, t('كلاودفلير', 'Cloudflare'), t('من غير قفل', 'Blocks nothing')),
+                    (HouseFilter.quad9, Icons.shield_rounded, 'Quad9', t('بيقفل المواقع الضارة', 'Blocks harmful sites')),
+                    (HouseFilter.adguard, Icons.block_rounded, 'AdGuard', t('بيقلل الإعلانات', 'Fewer adverts')),
+                    (HouseFilter.we, Icons.flag_rounded, t('وي مصر', 'WE Egypt'), t('لخطوط وي في مصر بس', 'For WE lines in Egypt only')),
+                  ]) ...[const Divider(indent: 20), choice(f, icon, title, body)],
+                ]),
+              ),
+              GroupTitle(t('اقفل مواقع عن البيت كله', 'Block sites for the whole house')),
+              Panel(
+                padding: EdgeInsets.zero,
+                child: Column(children: [
                   choice(HouseFilter.social, Icons.music_off_rounded, t('اقفل تيك توك وكل السوشيال', 'Block TikTok and all social media'),
                       t('ومعاهم واتساب وفيسبوك وإنستجرام وسناب. يوتيوب بيفضل شغال.',
                           'WhatsApp, Facebook, Instagram and Snapchat too. YouTube keeps working.')),
@@ -131,8 +155,8 @@ class _HouseFilterScreenState extends State<HouseFilterScreen> {
               ],
               const SizedBox(height: 16),
               Text(
-                  t('القفل بيمشي على كل اللي على الواي فاي، وموبايلك معاهم. اللي يستخدم VPN أو بيانات الشريحة أو «DNS خاص» في موبايله بيعدّي منه.',
-                      'This covers everyone on the Wi-Fi, your phone included. A VPN, mobile data or a private DNS set on a phone gets around it.'),
+                  t('الاختيار بيمشي على كل اللي على الواي فاي، وموبايلك معاهم، وواحد بس بيشتغل في المرة. الرقم الأقل أسرع في فتح المواقع، ومش بيزود سرعة التحميل. اللي يستخدم VPN أو بيانات الشريحة أو «DNS خاص» في موبايله بيعدّي منه.',
+                      'One choice at a time, for everyone on the Wi-Fi, your phone included. A lower figure opens sites sooner; it does not speed up downloads. A VPN, mobile data or a private DNS set on a phone gets around it.'),
                   style: context.text.bodySmall),
             ]),
           );

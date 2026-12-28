@@ -63,6 +63,9 @@ class ChannelAnalysisReport {
   final int bestChannel5;
   final int? currentChannel24;
   final int? currentChannel5;
+
+  /// Channels shared with radar: often empty, never suggested first.
+  final List<ChannelScore> radar5;
   final String? currentSsid;
   final String? error;
 
@@ -74,6 +77,7 @@ class ChannelAnalysisReport {
     required this.bestChannel5,
     this.currentChannel24,
     this.currentChannel5,
+    this.radar5 = const [],
     this.currentSsid,
     this.error,
   });
@@ -87,10 +91,14 @@ class WifiChannelAnalyzer {
   /// router may leave them on its own, and many devices cannot see them.
   static const List<int> channels5List = [36, 40, 44, 48, 149, 153, 157, 161];
 
-  static double _blockCenter(int channel, int widthMhz) {
-    if (widthMhz >= 80) return channel < 100 ? 42 : 155;
+  /// The first channel of each radar block. 116 to 128 are left out: weather
+  /// radar makes a router listen there for ten minutes before it may start.
+  static const List<int> radar5List = [52, 100, 132];
+
+  static double blockCenter(int channel, int widthMhz) {
+    if (widthMhz >= 80) return channel >= 149 ? 155 : 42.0 + (channel - 36) ~/ 16 * 16;
     if (widthMhz >= 40) {
-      final base = channel < 100 ? 36 : 149;
+      final base = channel < 149 ? 36 : 149;
       return base + ((channel - base) ~/ 8) * 8 + 2.0;
     }
     return channel.toDouble();
@@ -252,8 +260,8 @@ class WifiChannelAnalyzer {
     // 5 GHz: our router fills a whole block too, so compare block with block.
     final own5 = aps5.where((a) => a.isCurrentNetwork).firstOrNull;
     final ownWidth = own5?.channelWidthMhz ?? 80;
-    final scores5 = ({...channels5List, ?own5?.primaryChannel}.toList()..sort()).map((ch) {
-      final center = ch == own5?.primaryChannel ? own5!.channel.toDouble() : _blockCenter(ch, ownWidth);
+    ChannelScore score5(int ch) {
+      final center = ch == own5?.primaryChannel ? own5!.channel.toDouble() : blockCenter(ch, ownWidth);
       double interference = 0;
       int overlappingCount = 0;
       for (final ap in aps5) {
@@ -269,7 +277,9 @@ class WifiChannelAnalyzer {
         networkCount: overlappingCount,
         interferenceScore: interference.round().clamp(0, 100),
       );
-    }).toList();
+    }
+
+    final scores5 = ({...channels5List, ?own5?.primaryChannel}.toList()..sort()).map(score5).toList();
 
     int? cur24;
     int? cur5;
@@ -312,6 +322,7 @@ class WifiChannelAnalyzer {
       bestChannel5: best5,
       currentChannel24: cur24,
       currentChannel5: cur5,
+      radar5: radar5List.map(score5).toList(),
       currentSsid: currentSsid,
     );
   }

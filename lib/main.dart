@@ -105,13 +105,12 @@ class _TabState extends State<_Tab> {
 class AppUpdate {
   final AppUpdateInfo? info;
   final bool checking;
-  final double? progress;
   final String installed;
   final VoidCallback check;
   final VoidCallback install;
 
   const AppUpdate(
-      {this.info, this.checking = false, this.progress, required this.installed, required this.check, required this.install});
+      {this.info, this.checking = false, required this.installed, required this.check, required this.install});
 }
 
 class MainShell extends StatefulWidget {
@@ -128,7 +127,6 @@ class _MainShellState extends State<MainShell> {
   int _tab = 0;
   AppUpdateInfo? _info;
   bool _checking = false;
-  double? _progress;
   String _installed = AppUpdateService.currentVersion;
 
   AppState get state => widget.state;
@@ -165,26 +163,16 @@ class _MainShellState extends State<MainShell> {
 
   Future<void> _install() async {
     final info = _info;
-    if (info == null || _progress != null) return;
-    setState(() => _progress = 0);
-    final ok = await AppUpdateService.downloadAndInstall(info.downloadUrl, onProgress: (p) {
-      if (mounted) setState(() => _progress = p);
-    });
-    if (!mounted) return;
-    setState(() => _progress = null);
-    if (!ok) {
-      toast(
-          context,
-          state.t('التحديث متثبتش. اسمح بتثبيت التطبيقات من NetBig وجرّب تاني.',
-              'The update was not installed. Allow NetBig to install apps, then try again.'));
-    }
+    if (info == null) return;
+    final ok = await AppUpdateService.openDownload(info.downloadUrl);
+    if (!ok && mounted) toast(context, state.t('مفيش متصفح يفتح لينك التحميل', 'No browser could open the download'));
   }
 
   @override
   Widget build(BuildContext context) {
     final t = state.t;
     final update = AppUpdate(
-        info: _info, checking: _checking, progress: _progress, installed: _installed, check: _check, install: _install);
+        info: _info, checking: _checking, installed: _installed, check: _check, install: _install);
     final titles = [
       t('الرئيسية', 'Home'),
       t('الأجهزة', 'Devices'),

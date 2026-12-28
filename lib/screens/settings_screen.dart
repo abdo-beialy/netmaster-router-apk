@@ -226,8 +226,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           if (update.info != null)
             FilledButton(
-              onPressed: update.progress != null ? null : update.install,
-              child: Text(update.progress != null ? '${(update.progress! * 100).round()}%' : t('حدّث', 'Update')),
+              onPressed: update.install,
+              child: Text(t('حدّث', 'Update')),
             )
           else
             OutlinedButton(

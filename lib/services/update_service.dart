@@ -1,10 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:http/http.dart' as http;
-import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class AppUpdateInfo {
   final String latestVersion;
@@ -18,11 +16,11 @@ class AppUpdateInfo {
   });
 }
 
-/// Checks GitHub Releases for a newer NetMaster APK and installs it in-app.
+/// Checks GitHub Releases for a newer NetMaster APK and opens its download.
 class AppUpdateService {
   /// Fallback only, kept in sync with pubspec; the real installed version
   /// is read from the platform so the update check can never loop.
-  static const String currentVersion = '1.7.0';
+  static const String currentVersion = '1.8.0';
   static String? _installedVersion;
 
   static Future<String> installedVersion() async {
@@ -71,13 +69,16 @@ class AppUpdateService {
     return null;
   }
 
-  /// The release also carries an APK under the app's old name; always take
-  /// the one published for this version, not whichever is listed first.
+  /// The file named after its version, else the fixed name; never the one
+  /// under the app's old name.
   static String? pickApkUrl(List assets) {
+    String? fixed;
     for (final a in assets) {
-      if (a['name'] == 'NetBig-latest.apk') return a['browser_download_url'] as String?;
+      final name = '${a['name']}', url = a['browser_download_url'] as String?;
+      if (RegExp(r'^NetBig-\d+\.\d+\.\d+\.apk$').hasMatch(name)) return url;
+      if (name == 'NetBig-latest.apk') fixed = url;
     }
-    return null;
+    return fixed;
   }
 
   static bool isNewerVersion(String remote, String current) {
@@ -96,43 +97,13 @@ class AppUpdateService {
     return false;
   }
 
-  /// Downloads the APK with progress updates and opens Android's package installer.
-  static Future<bool> downloadAndInstall(
-    String downloadUrl, {
-    required void Function(double progress) onProgress,
-  }) async {
-    final client = http.Client();
+  /// Opens the download in the phone's browser, which then offers to install
+  /// it. The app itself needs no right to install anything.
+  static Future<bool> openDownload(String downloadUrl) async {
     try {
-      final request = http.Request('GET', Uri.parse(downloadUrl));
-      final response = await client.send(request).timeout(const Duration(seconds: 25));
-      if (response.statusCode != 200) return false;
-
-      final dir = await getTemporaryDirectory();
-      final apkFile = File('${dir.path}/NetMaster-update.apk');
-      final sink = apkFile.openWrite();
-
-      final total = response.contentLength ?? 0;
-      var received = 0;
-
-      await for (final chunk in response.stream) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (total > 0) {
-          onProgress((received / total).clamp(0.0, 1.0));
-        }
-      }
-      await sink.flush();
-      await sink.close();
-
-      final result = await OpenFilex.open(
-        apkFile.path,
-        type: 'application/vnd.android.package-archive',
-      );
-      return result.type == ResultType.done;
+      return await launchUrl(Uri.parse(downloadUrl), mode: LaunchMode.externalApplication);
     } catch (_) {
       return false;
-    } finally {
-      client.close();
     }
   }
 }

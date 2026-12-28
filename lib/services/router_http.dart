@@ -44,7 +44,14 @@ class RouterHttpClient {
 
   RouterHttpClient({Duration timeout = const Duration(seconds: 6)}) : _client = HttpClient() {
     _client.connectionTimeout = timeout;
-    _client.badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+    // Home routers sign their own certificates; nothing else may.
+    _client.badCertificateCallback = (X509Certificate cert, String host, int port) => isHomeAddress(host);
+  }
+
+  static bool isHomeAddress(String host) {
+    final p = host.split('.').map(int.tryParse).toList();
+    if (p.length != 4 || p.contains(null)) return false;
+    return p[0] == 10 || p[0] == 127 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && p[1]! >= 16 && p[1]! < 32);
   }
 
   void clearCookies() => _cookies.clear();

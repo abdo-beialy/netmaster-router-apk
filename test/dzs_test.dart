@@ -134,7 +134,7 @@ ${(lists[network] ?? []).map((m) => "<tr><td align='center'>$m</td><td><input ty
       case '/wlstationlist.cmd':
         send(u.queryParameters['curRadio'] == '1' ? '<table><tr><td>A8:11:22:33:4B:55&nbsp</td></tr></table>' : '<table></table>');
       case '/arpview.cmd':
-        send('<table></table>');
+        send('<table><tr><td>9a:11:9b:22:33:44</td></tr><tr><td>00:11:22:33:4b:99</td></tr></table>');
       case '/zhnwlcfg.cmd':
         final five = u.queryParameters['curRadio'] == '1';
         send("<script>var ssid_2 = 'no'; var ssid = '${five ? "Home 5G" : r"Abo\'s 4G"}'; var enbl_radio = '1'; var enbl = '1'; var hide = '0';</script>"
@@ -241,7 +241,7 @@ void main() {
     expect(devices.map((d) => (d.mac, d.ip, d.hostname, d.isOnline)), [
       (FakeZnid.son, '192.168.100.4', 'Sons-Phone', false),
       (FakeZnid.wife, '192.168.100.5', '', true),
-      ('00:11:22:33:4B:99', '192.168.100.12', 'DESK1', false),
+      ('00:11:22:33:4B:99', '192.168.100.12', 'DESK1', true),
     ]);
     expect(devices[1].connectionType, 'Wi-Fi 5 GHz');
     expect((wifi.ssid24, wifi.ssid5, wifi.password24, wifi.enabled5), ("Abo's 4G", 'Home 5G', 'key12345', true));

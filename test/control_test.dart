@@ -12,6 +12,7 @@ import 'package:netmaster_router/services/house_dns.dart';
 import 'package:netmaster_router/services/oui_lookup.dart';
 import 'package:netmaster_router/services/router_driver.dart';
 import 'package:netmaster_router/services/router_identifier.dart';
+import 'package:netmaster_router/services/router_http.dart';
 import 'package:netmaster_router/services/speed_test.dart';
 import 'package:netmaster_router/services/usage.dart';
 import 'package:netmaster_router/services/update_service.dart';
@@ -20,6 +21,18 @@ import 'package:netmaster_router/widgets/speed_gauge.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Router that forgets blocked devices from its client list, like real ones.
+class TwinRouter extends FakeRouter {
+  @override
+  Future<List<ConnectedDevice>> fetchDevices() async => [
+        for (final (mac, ip, name, on) in [
+          ('C6:50:30:42:0D:01', '192.0.2.4', 'HONOR-Magic-V5', true),
+          ('3E:BF:C3:6E:00:01', '192.0.2.7', 'HONOR-Magic-V5', false),
+          ('9A:BF:C3:6E:00:02', '192.0.2.9', 'Other-Phone-X', true),
+        ])
+          ConnectedDevice(mac: mac, ip: ip, hostname: name, vendor: '', category: DeviceCategory.phone, isOnline: on),
+      ];
+}
+
 class DnsRouter extends FakeRouter implements HouseDnsControl {
   HouseDns dns;
   DnsRouter(this.dns);
@@ -271,6 +284,17 @@ void main() {
       expect(router.dns, isp);
     });
 
+    test('plain name servers and their speed', () async {
+      await start();
+      await s.measureDns();
+      expect(s.dnsTimes.length, HouseFilter.values.length - 1);
+      expect(s.dnsTimes[HouseFilter.google], isNotNull);
+      expect(await s.setHouseFilter(HouseFilter.google), HouseFilterResult.done);
+      expect(router.dns.primary, '8.8.8.8');
+      expect(await s.setHouseFilter(HouseFilter.off), HouseFilterResult.done);
+      expect(router.dns, isp);
+    });
+
     test('changes nothing when the service does not block', () async {
       await start(blocks: false);
       expect(await s.setHouseFilter(HouseFilter.social), HouseFilterResult.notBlocked);
@@ -423,8 +447,26 @@ void main() {
   test('updater picks this app, not the first apk', () {
     expect(
         AppUpdateService.pickApkUrl(jsonDecode(
-            '[{"name":"NetMaster-latest.apk","browser_download_url":"old"},{"name":"NetBig-latest.apk","browser_download_url":"new"}]')),
-        'new');
+            '[{"name":"NetMaster-latest.apk","browser_download_url":"old"},{"name":"NetBig-latest.apk","browser_download_url":"new"},{"name":"NetBig-9.9.9.apk","browser_download_url":"numbered"}]')),
+        'numbered');
+  });
+
+  test('strange certificates are accepted from home addresses only', () {
+    expect(['192.168.100.1', '10.0.0.1', '172.20.1.1'].every(RouterHttpClient.isHomeAddress), isTrue);
+    expect(['8.8.8.8', '172.40.1.1', 'github.com', '192.168.1.evil.com'].any(RouterHttpClient.isHomeAddress), isFalse);
+  });
+
+  test('this phone is listed once, not once per network name', () async {
+    final s = await open(TwinRouter());
+    await s.addOrUpdateProfile(profile);
+    await until(() => !s.isRefreshing);
+    AppState.debugMyIp = '192.0.2.4';
+    await s.reload();
+    await until(() => !s.isRefreshing);
+    AppState.debugMyIp = null;
+    expect(s.devices.map((d) => d.ip), ['192.0.2.4', '192.0.2.9']);
+    expect(s.unknownDevices.map((d) => d.ip), ['192.0.2.9']);
+    s.dispose();
   });
 
   test('analyzer never suggests radar channels', () {
@@ -434,6 +476,8 @@ void main() {
     ]);
     expect(r.currentChannel5, 36);
     expect(r.bestChannel5, 149);
+    expect(r.radar5.map((s) => (s.channel, s.interferenceScore)), [(52, 0), (100, 0), (132, 0)]);
+    expect([36, 52, 100, 132, 149].map((ch) => WifiChannelAnalyzer.blockCenter(ch, 80)), [42, 58, 106, 138, 155]);
   });
 
   test('blocking one device on a 5G router keeps the others blocked', () {

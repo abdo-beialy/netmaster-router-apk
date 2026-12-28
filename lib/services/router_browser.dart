@@ -177,6 +177,8 @@ class RouterWebBrowser implements RouterBrowser {
       } catch (e) {}
     };
     const timer = setInterval(listen, 5);
+    // A page that finds itself signed out would replace the whole window.
+    f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
     let loaded = false;
     f.onload = () => { loaded = true; };
     f.src = ${jsonEncode(path)};

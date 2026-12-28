@@ -12,18 +12,27 @@ abstract interface class HouseDnsControl {
   Future<bool> setHouseDns(HouseDns dns);
 }
 
-/// What the whole house can be kept away from. Each is a public name server
-/// that gives no address for the sites it blocks.
+/// Ready name servers for the whole house. Some also give no address for the
+/// sites they block.
 enum HouseFilter {
-  off('', '', ''),
+  off('', ''),
+  google('8.8.8.8', '8.8.4.4'),
+  cloudflare('1.1.1.1', '1.0.0.1'),
+  quad9('9.9.9.9', '149.112.112.112'),
+  adguard('94.140.14.14', '94.140.15.15'),
+
+  /// Telecom Egypt's own, for its lines.
+  we('163.121.128.134', '163.121.128.135'),
   social('76.76.2.3', '76.76.10.3', 'www.tiktok.com'),
-  family('1.1.1.3', '1.0.0.3', 'www.pornhub.com');
+  family('1.1.1.3', '1.0.0.3', 'nudity.testcategory.com');
 
   final String primary, secondary;
 
-  /// A site that must be blocked for this filter to be of any use.
+  /// A name that must be blocked for this choice to be of any use. Cloudflare
+  /// keeps one just for this test.
   final String proof;
-  const HouseFilter(this.primary, this.secondary, this.proof);
+  const HouseFilter(this.primary, this.secondary, [this.proof = '']);
+  bool get blocks => proof.isNotEmpty;
 
   static HouseFilter of(HouseDns dns) => values.firstWhere(
       (f) => f != off && dns.source == 'Static' && dns.primary == f.primary,

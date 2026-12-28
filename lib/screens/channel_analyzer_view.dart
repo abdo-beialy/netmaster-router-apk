@@ -144,11 +144,13 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
 
     final bestChannel = _is5Ghz ? report.bestChannel5 : report.bestChannel24;
     final currentChannel = _is5Ghz ? report.currentChannel5 : report.currentChannel24;
-    final scores = {for (final s in _is5Ghz ? report.channels5 : report.channels24) s.channel: s.interferenceScore};
+    final scores = {for (final s in _is5Ghz ? [...report.radar5, ...report.channels5] : report.channels24) s.channel: s.interferenceScore};
+    final radar = _is5Ghz ? WifiChannelAnalyzer.radar5List : const <int>[];
+    final quietRadar = radar.any((ch) => (scores[ch] ?? 0) < (scores[bestChannel] ?? 0));
     final stay = currentChannel != null && currentChannel == bestChannel;
     final networks = report.networks.where((n) => n.is5Ghz == _is5Ghz).toList();
     final choices = _is5Ghz ? WifiChannelAnalyzer.channels5List : WifiChannelAnalyzer.preferred24Channels;
-    final choice = choices.contains(_selectedChannel) ? _selectedChannel! : (choices.contains(bestChannel) ? bestChannel : null);
+    final choice = choices.contains(_selectedChannel) || radar.contains(_selectedChannel) ? _selectedChannel! : (choices.contains(bestChannel) ? bestChannel : null);
     final c = context.c;
     final canSwitch = widget.state.activeProfile?.type.supportsChannelSwitch ?? false;
 
@@ -175,7 +177,10 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
             const SizedBox(height: 2),
             Text(
               stay
-                  ? t('مفيش قناة أهدى منها حواليك.', 'No quieter channel around you.')
+                  ? quietRadar
+                      ? t('زحمتها ${scores[bestChannel] ?? 0}%، وهي أهدى قناة ثابتة. الفراغ اللي في النص مشترك مع الرادار، وتقدر تجربه من تحت.',
+                          'It is ${scores[bestChannel] ?? 0}% busy, the quietest steady channel. The gap in the middle is shared with radar; you can try it below.')
+                      : t('مفيش قناة أهدى منها حواليك.', 'No quieter channel around you.')
                   : currentChannel != null
                       ? t('إنت على $currentChannel وزحمتها ${scores[currentChannel] ?? 0}%، والمقترحة ${scores[bestChannel] ?? 0}%.',
                           'You are on $currentChannel at ${scores[currentChannel] ?? 0}% busy; this one is ${scores[bestChannel] ?? 0}%.')
@@ -189,7 +194,7 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
                 height: 300,
                 width: double.infinity,
                 child: CustomPaint(
-                  painter: _ChannelCurvePainter(networks: networks, is5Ghz: _is5Ghz, bestChannel: bestChannel, c: c),
+                  painter: _ChannelCurvePainter(networks: networks, is5Ghz: _is5Ghz, bestChannel: bestChannel, radarLabel: t('مشترك مع الرادار', 'shared with radar'), c: c),
                 ),
               ),
             ),
@@ -209,6 +214,20 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
                   onSelected: (_) => setState(() => _selectedChannel = ch),
                 ),
             ]),
+            if (_is5Ghz) ...[
+              const SizedBox(height: 16),
+              Text(t('مشتركة مع الرادار', 'Shared with radar'), style: context.text.titleSmall),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final ch in radar)
+                  ChoiceChip(
+                    label: Text(t('$ch زحمة ${scores[ch] ?? 0}%', '$ch, ${scores[ch] ?? 0}% busy')),
+                    labelStyle: context.text.titleSmall?.copyWith(fontSize: 13.5, color: ch == choice ? c.bg : c.ink2),
+                    selected: ch == choice,
+                    onSelected: (_) => setState(() => _selectedChannel = ch),
+                  ),
+              ]),
+            ],
             const SizedBox(height: 14),
             FilledButton(
               onPressed: !canSwitch || _applyingChannel || choice == null || choice == currentChannel
@@ -230,8 +249,8 @@ class _ChannelAnalyzerViewState extends State<ChannelAnalyzerView> {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                    t('مش بنرشح القنوات من 52 لـ 144 لأنها مشتركة مع الرادار والراوتر ممكن يسيبها فجأة.',
-                        'Channels 52 to 144 are not suggested: they are shared with radar and the router may leave them suddenly.'),
+                    t('القنوات المشتركة مع الرادار فاضية غالباً، بس الواي فاي ممكن يغيب دقيقة أو أكتر بعد النقل، والراوتر ممكن يسيبها فجأة، وأجهزة قديمة ممكن متشوفهاش. لو ضايقتك ارجع لـ $bestChannel.',
+                        'Channels shared with radar are often empty, but Wi-Fi may be gone for a minute or more after the move, the router may leave them suddenly, and old devices may not see them. If so, go back to $bestChannel.'),
                     style: context.text.bodySmall),
               ),
           ]),
@@ -287,12 +306,14 @@ class _ChannelCurvePainter extends CustomPainter {
   final List<ScannedWifiAp> networks;
   final bool is5Ghz;
   final int bestChannel;
+  final String radarLabel;
   final Palette c;
 
   _ChannelCurvePainter({
     required this.networks,
     required this.is5Ghz,
     required this.bestChannel,
+    required this.radarLabel,
     required this.c,
   });
 
@@ -367,19 +388,38 @@ class _ChannelCurvePainter extends CustomPainter {
     // The suggested channel is a soft column behind everything.
     final own = networks.where((n) => n.isCurrentNetwork).firstOrNull?.primaryChannel;
     final bestX = _channelToX(bestChannel.toDouble(), leftPad, chartWidth);
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(Rect.fromLTRB(bestX - 11, topPad, bestX + 11, size.height), const Radius.circular(11)),
-        Paint()..color = c.ok.withValues(alpha: 0.13));
+    var column = Rect.fromLTRB(bestX - 11, topPad, bestX + 11, size.height);
+    if (is5Ghz) {
+      // A 5 GHz network fills a whole block, so mark the block.
+      final mine = networks.where((n) => n.isCurrentNetwork).firstOrNull;
+      final width = mine?.channelWidthMhz ?? 80;
+      final center = bestChannel == own ? mine!.channel.toDouble() : WifiChannelAnalyzer.blockCenter(bestChannel, width);
+      final half = math.max(2.0, width / 10 - 1);
+      column = Rect.fromLTRB(math.min(bestX - 11, _channelToX(center - half, leftPad, chartWidth)), topPad,
+          math.max(bestX + 11, _channelToX(center + half, leftPad, chartWidth)), size.height);
+    }
+    canvas.drawRRect(RRect.fromRectAndRadius(column, const Radius.circular(11)), Paint()..color = c.ok.withValues(alpha: 0.13));
+    // Why the empty middle is not simply suggested.
+    final placed = <Rect>[];
+    if (is5Ghz) {
+      final area = Rect.fromLTRB(_channelToX(50, leftPad, chartWidth), topPad, _channelToX(145, leftPad, chartWidth), bottomY);
+      canvas.drawRect(area, Paint()..color = c.ink3.withValues(alpha: 0.07));
+      final at = Offset(area.center.dx, topPad + 11);
+      _drawText(canvas, radarLabel, at, TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.ink3));
+      placed.add(Rect.fromCenter(center: at, width: 110, height: 18));
+    }
 
     final ticks = _xChannels;
-    for (var i = 0; i < ticks.length; i++) {
-      final ch = ticks[i];
+    final taken = <double>[];
+    for (final ch in {bestChannel, ?own, ...ticks}) {
       final strong = ch == bestChannel || ch == own;
-      if (is5Ghz && i.isOdd && !strong && i != ticks.length - 1) continue;
+      final x = _channelToX(ch.toDouble(), leftPad, chartWidth);
+      if (is5Ghz && taken.any((o) => (o - x).abs() < 30)) continue;
+      taken.add(x);
       _drawText(
         canvas,
         '$ch',
-        Offset(_channelToX(ch.toDouble(), leftPad, chartWidth), bottomY + 15),
+        Offset(x, bottomY + 15),
         TextStyle(
           fontSize: strong ? 13 : 11,
           fontWeight: strong ? FontWeight.w700 : FontWeight.w500,
@@ -441,7 +481,6 @@ class _ChannelCurvePainter extends CustomPainter {
     canvas.drawLine(Offset(leftPad, bottomY), Offset(size.width - rightPad, bottomY), gridPaint..strokeWidth = 1.5);
 
     // Names, yours first. One that would cover another moves up.
-    final placed = <Rect>[];
     for (final i in order.reversed.where(_main.contains)) {
       final ap = networks[i];
       final tp = TextPainter(

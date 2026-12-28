@@ -419,8 +419,8 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
   // ---- devices ----
 
   /// Name, MAC, address and time left of everyone the router gave an address.
-  static List<({ConnectedDevice device, bool leased})> parseDhcp(String body) {
-    final out = <({ConnectedDevice device, bool leased})>[];
+  static List<({ConnectedDevice device, bool leased, bool wifi})> parseDhcp(String body) {
+    final out = <({ConnectedDevice device, bool leased, bool wifi})>[];
     final seen = <String>{};
     String text(String s) => unescapeXml(s.replaceAll(RegExp('<[^>]*>'), ' '))
         .replaceAll(RegExp(r'&nbsp;?|\s+'), ' ')
@@ -442,6 +442,7 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
       final kind = OuiLookup.inferCategory(host, vendor);
       out.add((
         leased: RegExp('[1-9]').hasMatch(left),
+        wifi: cells.skip(at).any((c) => RegExp(r'^wl\d', caseSensitive: false).hasMatch(c)),
         device: ConnectedDevice(
           mac: mac,
           ip: ip,
@@ -459,11 +460,11 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
     try {
       return await _alone(() async {
         final leases = parseDhcp(await _page('/dhcpinfo.html'));
-        var answered = false;
+        var answered = 0;
         Future<Set<String>> macs(String path) async {
           try {
             final page = await _page(path, limit: const Duration(seconds: 4));
-            answered = true;
+            answered++;
             return extractMacs(page);
           } catch (_) {
             return {};
@@ -472,14 +473,18 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
 
         final on24 = await macs('/wlstationlist.cmd?view=0&curRadio=0');
         final on5 = await macs('/wlstationlist.cmd?view=1&curRadio=1');
+        final stations = answered == 2;
         final seen = await macs('/arpview.cmd');
+        // The address table remembers a phone for a while after it has left
+        // or moved to the other network; the Wi-Fi lists do not.
+        bool nearby(ConnectedDevice d, bool wifi) => seen.contains(d.mac) && !(stations && (wifi || d.hasPrivateMac));
         if (leases.isEmpty) throw StateError('no devices');
         return [
-          for (final (:device, :leased) in leases)
+          for (final (:device, :leased, :wifi) in leases)
             device.copyWith(
               // An address stays reserved long after its device has left, so
               // that counts only when the router says nothing better.
-              isOnline: (!answered && leased) || on24.contains(device.mac) || on5.contains(device.mac) || seen.contains(device.mac),
+              isOnline: (answered == 0 && leased) || on24.contains(device.mac) || on5.contains(device.mac) || nearby(device, wifi),
               connectionType: on5.contains(device.mac)
                   ? 'Wi-Fi 5 GHz'
                   : on24.contains(device.mac)
@@ -854,8 +859,17 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
       try {
         // One page per turn, so that a tap elsewhere does not wait for both.
         pages[path] = await _alone(() async {
-          if (!_viaBrowser) throw StateError('router page not open');
-          return _browser!.watch(path);
+          for (var again = false;; again = true) {
+            // Signs in again when the session has ended since the last page.
+            await _page(path);
+            if (!_viaBrowser) throw StateError('router page not open');
+            try {
+              return await _browser!.watch(path);
+            } catch (_) {
+              if (again) rethrow;
+              _signedIn = false;
+            }
+          }
         });
       } catch (e) {
         failed.add('$path: $e'.replaceFirst('Bad state: ', ''));

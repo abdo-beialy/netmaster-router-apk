@@ -101,6 +101,9 @@ class AppState extends ChangeNotifier {
   String _connectionMessage = '';
   String? _myIp;
 
+  /// Set in tests.
+  static String? debugMyIp;
+
   List<RouterProfile> _profiles = [];
   String? _activeProfileId;
   RouterDriver? _driver;
@@ -178,19 +181,34 @@ class AppState extends ChangeNotifier {
 
   RouterCapabilities get capabilities => activeProfile?.type.capabilities ?? RouterType.genericLan.capabilities;
 
-  List<ConnectedDevice> get devices => List.unmodifiable(_devices);
+  /// Without the address this phone used on the router's other network.
+  List<ConnectedDevice> get devices => List.unmodifiable(_devices.where((d) => d.isOnline || d.isBlocked || !isMyTwin(d)));
   List<ConnectedDevice> get unknownDevices => _devices.where(isUnknown).toList();
+
+  /// A phone shows a different private MAC to each network name, so the
+  /// router lists it once per name. Same full name and private MAC as this
+  /// phone means most likely this phone.
+  bool isMyTwin(ConnectedDevice d) {
+    final me = _devices.where(isMyPhone).firstOrNull;
+    return me != null &&
+        d.mac != me.mac &&
+        d.hasPrivateMac &&
+        me.hasPrivateMac &&
+        d.hostname.length >= 8 &&
+        d.hostname == me.hostname &&
+        !_customNames.containsKey(d.mac);
+  }
 
   /// Asked about only while it is connected: that is when its owner can tell
   /// whose it is.
-  bool isUnknown(ConnectedDevice d) => !d.isTrusted && !d.isBlocked && d.isOnline && !isMyPhone(d);
+  bool isUnknown(ConnectedDevice d) => !d.isTrusted && !d.isBlocked && d.isOnline && !isMyPhone(d) && !isMyTwin(d);
 
   /// The router did not let us in and the app will try again by itself.
   bool get willRetryLogin => _retry?.isActive ?? false;
   Timer? _retry;
   int _retries = 0;
   bool _retryable = false;
-  int get onlineCount => _devices.where((d) => d.isOnline && !d.isBlocked).length;
+  int get onlineCount => devices.where((d) => d.isOnline && !d.isBlocked).length;
   int get blockedCount => _devices.where((d) => d.isBlocked).length;
   ConnectedDevice? deviceByMac(String mac) => _devices.where((d) => d.mac == mac).firstOrNull;
   String nameOf(ConnectedDevice d) => DeviceNaming.nameOf(d, arabic: _isArabic);
@@ -464,7 +482,7 @@ class AppState extends ChangeNotifier {
     _devicesShown = false;
     notifyListeners();
     try {
-      _myIp = await NetworkInfo().getWifiIP().timeout(const Duration(seconds: 2));
+      _myIp = debugMyIp ?? await NetworkInfo().getWifiIP().timeout(const Duration(seconds: 2));
     } catch (_) {}
     await Future.wait([
       _refreshDevices(driver, gen),
@@ -690,6 +708,30 @@ class AppState extends ChangeNotifier {
   bool _houseFilterFailed = false;
   bool get supportsHouseFilter => _driver is HouseDnsControl;
 
+  /// How long each name server takes to answer this phone, in milliseconds;
+  /// null when it does not answer, missing while it is being asked.
+  Map<HouseFilter, int?> get dnsTimes => _dnsTimes;
+  Map<HouseFilter, int?> _dnsTimes = {};
+
+  Future<void> measureDns() async {
+    _dnsTimes = {};
+    await Future.wait([
+      for (final f in HouseFilter.values.skip(1))
+        () async {
+          int? best;
+          // The first answer may be slow only because nothing was cached.
+          for (var i = 0; i < 3; i++) {
+            final clock = Stopwatch()..start();
+            if (await probe(f.primary, 'www.wikipedia.org') != true) break;
+            final ms = clock.elapsedMilliseconds;
+            if (best == null || ms < best) best = ms;
+          }
+          _dnsTimes = {..._dnsTimes, f: best};
+          if (!_disposed) notifyListeners();
+        }(),
+    ]);
+  }
+
   Future<void> refreshHouseFilter() async {
     final driver = _driver;
     if (driver is! HouseDnsControl) return;
@@ -717,7 +759,7 @@ class AppState extends ChangeNotifier {
     const everyday = 'www.wikipedia.org';
     if (filter != HouseFilter.off) {
       if (await probe(filter.primary, everyday) != true) return HouseFilterResult.noAnswer;
-      if (await probe(filter.primary, filter.proof) != false) return HouseFilterResult.notBlocked;
+      if (filter.blocks && await probe(filter.primary, filter.proof) != false) return HouseFilterResult.notBlocked;
     }
     final prefs = await SharedPreferences.getInstance();
     final key = '$_kDnsBeforePrefix${profile.id}';
@@ -751,7 +793,7 @@ class AppState extends ChangeNotifier {
       await Future<void>.delayed(dnsSettle);
       works = await probe(profile.gatewayIp, everyday) == true;
       if (!works) continue;
-      if (filter == HouseFilter.off || await probe(profile.gatewayIp, filter.proof) == false) return HouseFilterResult.done;
+      if (!filter.blocks || await probe(profile.gatewayIp, filter.proof) == false) return HouseFilterResult.done;
     }
     if (works) return HouseFilterResult.saved;
     final back = await router.setHouseDns(now);
