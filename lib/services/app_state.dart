@@ -203,6 +203,9 @@ class AppState extends ChangeNotifier {
   bool isUnknown(ConnectedDevice d) => !d.isTrusted && !d.isBlocked && d.isOnline && !isMyPhone(d) && !isMyTwin(d);
 
   /// The router did not let us in and the app will try again by itself.
+  /// Someone else holds the router's only session.
+  bool get routerBusy => _link == RouterLink.limited && isRouterBusy(_connectionMessage);
+
   bool get willRetryLogin => _retry?.isActive ?? false;
   Timer? _retry;
   int _retries = 0;
@@ -458,9 +461,10 @@ class AppState extends ChangeNotifier {
     _link = !auth.success ? RouterLink.offline : (auth.limited ? RouterLink.limited : RouterLink.full);
     _connectionMessage = auth.message;
     _retryable = auth.retry;
-    if (auth.retry && _retries < 5) {
+    final busy = routerBusy;
+    if (auth.retry && _retries < (busy ? 40 : 5)) {
       _retries++;
-      _retry = Timer(Duration(minutes: _retries), () => connectActiveProfile(quiet: true));
+      _retry = Timer(busy ? const Duration(seconds: 20) : Duration(minutes: _retries), () => connectActiveProfile(quiet: true));
     }
     notifyListeners();
     await refreshAll();
@@ -1036,10 +1040,11 @@ class AppState extends ChangeNotifier {
   /// Android may end the app any time after this, and a session left open
   /// would lock everyone out of a router that allows only one.
   /// A quick look at another app keeps it.
-  void onPaused({Duration after = const Duration(seconds: 15)}) {
+  void onPaused({Duration after = const Duration(seconds: 2)}) {
     _retry?.cancel();
     _leave?.cancel();
     _leave = Timer(after, () async {
+      _cutShort = _isRefreshing;
       try {
         await _driver?.signOut();
       } catch (_) {}
@@ -1047,6 +1052,9 @@ class AppState extends ChangeNotifier {
   }
 
   Timer? _leave;
+
+  /// Leaving stopped a refresh halfway.
+  bool _cutShort = false;
 
   Future<void> onResumed() async {
     _leave?.cancel();
@@ -1056,7 +1064,9 @@ class AppState extends ChangeNotifier {
     if (_login != null || _isRefreshing) return;
     // A short trip to another app must not look like a fresh start.
     final last = _refreshedAt;
-    if (last != null && !_retryable && DateTime.now().difference(last) < const Duration(minutes: 2)) return;
+    final cut = _cutShort;
+    _cutShort = false;
+    if (last != null && !cut && !_retryable && DateTime.now().difference(last) < const Duration(minutes: 2)) return;
     _quiet = true;
     _retryable || _link == RouterLink.offline ? await connectActiveProfile(quiet: true) : await refreshAll();
   }

@@ -152,6 +152,10 @@ bool isWrongPassword(String says) => RegExp(
         caseSensitive: false)
     .hasMatch(says);
 
+/// The router lets one user in at a time, and someone is in.
+bool isRouterBusy(String says) =>
+    RegExp(r'another user|already logged|مستخدم آخر|مستخدم اخر', caseSensitive: false).hasMatch(says);
+
 /// `tried` tells whether the login was really sent to the router.
 typedef BrowserLogin = ({bool ok, bool tried, String says});
 
@@ -221,10 +225,16 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
   static final List<Future<void> Function()> _jobs = [];
   static bool _working = false;
 
+  /// Counts sign-outs; reads asked for before the last one are dropped.
+  int _leaving = 0;
+
   Future<T> _alone<T>(Future<T> Function() job, {bool first = false}) {
     final done = Completer<T>();
+    final born = _leaving;
     Future<void> run() async {
       try {
+        // Reading for a screen nobody looks at would only open a new session.
+        if (!first && born != _leaving) throw StateError('left the router');
         await _lent?.future;
         _idle?.cancel();
         done.complete(await job());
@@ -266,7 +276,9 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
   }
 
   @override
-  Future<void> signOut() => _alone(() async {
+  Future<void> signOut() {
+    _leaving++;
+    return _alone(() async {
         if (!_signedIn) return;
         _signedIn = false;
         if (_live == this) _live = null;
@@ -275,6 +287,7 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
         } catch (_) {}
         _http.clearCookies();
       });
+  }
 
   @override
   void dispose() {

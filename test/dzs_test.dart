@@ -413,4 +413,20 @@ void main() {
     expect(await driver.setDeviceBlocked(mac, true), CommandResult.failed);
     expect(driver.problem, 'wl0 on: disabled/0');
   });
+
+  test('a busy router is asked again at once, and leaving drops unread pages', () async {
+    const says = 'SESSION LOGGED OFF User ID: There is another user logged on to this account.';
+    DzsZnidFtthDriver.openBrowser = () => FakeBrowser((ok: false, tried: true, says: says));
+    final r = await driver.connect();
+    expect((r.limited, r.retry, isRouterBusy(r.message)), (true, true, true));
+    DzsZnidFtthDriver.openBrowser = null;
+    final other = make();
+    expect((await other.connect()).limited, false);
+    final logins = znid.logins;
+    final reads = [for (var i = 0; i < 4; i++) other.fetchLineStats().then((_) => true, onError: (_) => false)];
+    await other.signOut();
+    expect((await Future.wait(reads)).skip(1), everyElement(isFalse));
+    expect((znid.session, znid.logins), (null, logins));
+    other.dispose();
+  });
 }

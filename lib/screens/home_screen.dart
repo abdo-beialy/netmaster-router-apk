@@ -31,6 +31,7 @@ class HomeScreen extends StatelessWidget {
         : switch (state.link) {
             RouterLink.connecting => (t('بنتصل بالراوتر', 'Connecting to router'), c.ink3),
             RouterLink.full => (t('متصل بالراوتر', 'Connected to router'), c.ok),
+            RouterLink.limited when state.routerBusy => (t('الراوتر مشغول', 'Router busy'), c.warn),
             RouterLink.limited => (t('وصول محدود', 'Limited access'), c.warn),
             RouterLink.offline => (t('مش متصل بالراوتر', 'Not connected to router'), c.danger),
           };

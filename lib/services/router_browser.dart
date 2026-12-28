@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'dzs_driver.dart';
@@ -377,7 +378,9 @@ class RouterWebBrowser implements RouterBrowser {
   @override
   Future<BrowserLogin> signIn(String base, String user, String password) async {
     _base = base;
+    final fresh = _web == null;
     final web = await _open();
+    if (fresh) await _takeUpSession();
     var pressed = false;
     var says = 'no login form';
     // The router allows one session. One left open by an app that was closed
@@ -403,11 +406,16 @@ class RouterWebBrowser implements RouterBrowser {
         try {
           switch (await _ask(loginStep(user, password, press: !sent), const Duration(seconds: 5))) {
             case 'in':
+              await _keepSession();
               return (ok: true, tried: pressed, says: '');
             case 'sent':
               sent = pressed = true;
               _alert = '';
               end = DateTime.now().add(const Duration(seconds: 9));
+            case 'wait' when sent:
+              final shown = '${await _ask(shownText, const Duration(seconds: 3))}';
+              // Someone holds the only session; pressing again changes nothing.
+              if (isRouterBusy('$_alert $shown')) return (ok: false, tried: true, says: '$_alert $shown'.trim());
           }
         } catch (_) {
           // The page was changing at that moment.
@@ -424,6 +432,31 @@ class RouterWebBrowser implements RouterBrowser {
       if (isWrongPassword(says)) break;
     }
     return (ok: false, tried: pressed, says: says);
+  }
+
+  static const _store = FlutterSecureStorage();
+  static const _kSession = 'router_session';
+
+  /// Android can end the app before it signs out. The router would then keep
+  /// us out as "another user", so the session is kept to be taken up again.
+  Future<void> _keepSession() async {
+    try {
+      final cookie = await _ask('return document.cookie;', const Duration(seconds: 3));
+      await _store.write(key: _kSession, value: jsonEncode({'base': _base, 'cookie': '$cookie'}));
+    } catch (_) {}
+  }
+
+  Future<void> _takeUpSession() async {
+    try {
+      final kept = jsonDecode(await _store.read(key: _kSession) ?? '{}') as Map;
+      if (kept['base'] != _base) return;
+      for (final part in '${kept['cookie']}'.split(';')) {
+        final at = part.indexOf('=');
+        if (at < 1) continue;
+        await WebViewCookieManager().setCookie(WebViewCookie(
+            name: part.substring(0, at).trim(), value: part.substring(at + 1).trim(), domain: _base));
+      }
+    } catch (_) {}
   }
 
   @override
