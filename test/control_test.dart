@@ -13,6 +13,7 @@ import 'package:netmaster_router/services/oui_lookup.dart';
 import 'package:netmaster_router/services/router_driver.dart';
 import 'package:netmaster_router/services/router_identifier.dart';
 import 'package:netmaster_router/services/speed_test.dart';
+import 'package:netmaster_router/services/usage.dart';
 import 'package:netmaster_router/services/update_service.dart';
 import 'package:netmaster_router/services/wifi_channel_analyzer.dart';
 import 'package:netmaster_router/widgets/speed_gauge.dart';
@@ -281,6 +282,30 @@ void main() {
       expect(await s.setHouseFilter(HouseFilter.social), HouseFilterResult.undone);
       expect((router.dns, s.houseFilter), (isp, HouseFilter.off));
     });
+  });
+
+  test('counts usage across restarts and renewals', () {
+    var p = UsagePlan(renews: DateTime(2027, 1, 31)).edited(limitGb: 200, usedGb: 68.2, renews: DateTime(2027, 1, 31));
+    p = p.add((down: 50 * UsagePlan.gb, up: UsagePlan.gb), DateTime(2027, 1, 1));
+    expect(p.usedGb, closeTo(68.2, .01));
+    p = p.add((down: 60 * UsagePlan.gb, up: 2 * UsagePlan.gb), DateTime(2027, 1, 2));
+    expect(p.usedGb, closeTo(79.2, .01));
+    p = p.add((down: 3 * UsagePlan.gb, up: 0), DateTime(2027, 1, 3)); // restarted
+    expect(p.usedGb, closeTo(82.2, .01));
+    p = UsagePlan.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>)!;
+    p = p.add((down: 4 * UsagePlan.gb, up: 0), DateTime(2027, 2, 1));
+    expect((p.usedGb, p.renews), (1.0, DateTime(2027, 2, 28)));
+  });
+
+  test('finds the internet line in the counters', () {
+    const html = '<table><tr><td>Interface</td><td colspan=4>Received</td><td colspan=4>Transmitted</td></tr>'
+        '<tr><td></td><td>Bytes</td><td>Pkts</td><td>Errs</td><td>Drops</td><td>Bytes</td><td>Pkts</td><td>Errs</td><td>Drops</td></tr>'
+        '<tr><td>eth0</td><td>9</td><td>1</td><td>0</td><td>0</td><td>9</td><td>1</td><td>0</td><td>0</td></tr>'
+        '<tr><td>gpon0</td><td>9000</td><td>1</td><td>0</td><td>0</td><td>800</td><td>1</td><td>0</td><td>0</td></tr>PPP</table>';
+    final rows = DzsZnidFtthDriver.tableRows(html);
+    expect(parseTraffic(rows), (down: 9000, up: 800));
+    expect(parseTraffic([...rows, ['1', 'x'], ['ppp0.1', '7,000', '1', '0', '0', '600', '1', '0', '0']]), (down: 7000, up: 600));
+    expect(parseTraffic([['eth0', '1', '2', '3', '4']]), isNull);
   });
 
   test('reads name server replies', () async {

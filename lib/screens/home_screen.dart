@@ -8,6 +8,7 @@ import '../widgets/ui.dart';
 import 'limited_notice.dart';
 import 'house_filter_screen.dart';
 import 'line_panel.dart';
+import 'usage_panel.dart';
 import 'router_login_sheet.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -145,6 +146,7 @@ class HomeScreen extends StatelessWidget {
             ]),
           ),
           gap,
+          if (state.supportsUsage) ...[UsagePanel(state: state), gap],
           if (state.supportsHouseFilter) ...[
             Panel(
               onTap: () => Navigator.of(context)

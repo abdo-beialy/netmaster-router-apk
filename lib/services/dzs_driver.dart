@@ -6,6 +6,7 @@ import 'device_naming.dart';
 import 'house_dns.dart';
 import 'oui_lookup.dart';
 import 'router_driver.dart';
+import 'usage.dart';
 import 'router_http.dart';
 
 /// Reads the address a router page would open from the page's own script, so
@@ -176,7 +177,7 @@ abstract class RouterBrowser {
 /// DZS ZNID fiber routers, written from the real pages of the
 /// ZNID-GPON-2428B1 that STC installs. It allows one session at a time, so
 /// requests run one by one and the session is given back when idle.
-class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl {
+class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, TrafficCounter {
   final RouterHttpClient _http = RouterHttpClient();
   String _scheme = 'https';
   String? _digest;
@@ -838,6 +839,35 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl {
         try {
           await _pageAgain(_wifiPage(0));
         } catch (_) {}
+      });
+
+  // ---- usage ----
+
+  static List<List<String>> tableRows(String html) => [
+        for (final row in html.split(RegExp('<tr', caseSensitive: false)).skip(1))
+          [
+            for (final cell in row.split(RegExp(r'<t[dh][^>]*>', caseSensitive: false)).skip(1))
+              unescapeXml(cell.split(RegExp('</t', caseSensitive: false)).first.replaceAll(RegExp('<[^>]*>'), ' ')).replaceAll(RegExp(r'&nbsp;?|\s+'), ' ').trim(),
+          ],
+      ];
+
+  @override
+  Future<Traffic> fetchTraffic() => _alone(() async {
+        var seen = 'the page is empty';
+        for (final path in ['/statsifc.html', '/zhnstatsifcMO.html']) {
+          final rows = tableRows(await _page(path));
+          final found = parseTraffic(rows);
+          if (found != null) return found;
+          // Tables built by the page's own script.
+          final shown = _viaBrowser
+              ? [for (final line in (await _browser!.read(path)).text.split('\n')) line.split('\t').map((c) => c.trim()).toList()]
+              : <List<String>>[];
+          final drawn = parseTraffic(shown);
+          if (drawn != null) return drawn;
+          final lines = (shown.isEmpty ? rows : shown).where((r) => r.length > 2).take(8).map((r) => r.take(6).join(' | '));
+          if (lines.isNotEmpty) seen = '$path\n${lines.join('\n')}';
+        }
+        throw StateError(seen);
       });
 
   // ---- name server ----

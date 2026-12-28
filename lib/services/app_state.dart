@@ -16,6 +16,7 @@ import 'oui_lookup.dart';
 import 'router_driver.dart';
 import 'schedule_alarm.dart';
 import 'speed_test.dart';
+import 'usage.dart';
 
 class SpeedTestResult {
   final int? pingMs;
@@ -274,12 +275,15 @@ class AppState extends ChangeNotifier {
     _wifiConfig = const WifiConfig(loadedFromRouter: false);
     _smsList = [];
     _hasInternet = null;
+    _usage = null;
+    _usageProblem = '';
   }
 
   /// Shows what was known last time right away, until the router answers.
   void _loadSession(SharedPreferences prefs, String id) {
     _clearSession();
     _blocks = _readMap(prefs, '$_kBlocksPrefix$id').map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
+    _usage = UsagePlan.fromJson(_readMap(prefs, '$_kUsagePrefix$id'));
     _limits = _readMap(prefs, '$_kLimitsPrefix$id').map((k, v) => MapEntry(k, List<int>.from(v as List)));
     _devices = _readMap(prefs, '$_kDevicesPrefix$id')
         .entries
@@ -380,7 +384,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     await _persistProfiles();
     final prefs = await SharedPreferences.getInstance();
-    for (final k in [_kBlocksPrefix, _kLimitsPrefix, _kDevicesPrefix, _kLinkPrefix]) {
+    for (final k in [_kBlocksPrefix, _kLimitsPrefix, _kDevicesPrefix, _kUsagePrefix, _kLinkPrefix]) {
       await prefs.remove('$k$id');
     }
 
@@ -466,6 +470,7 @@ class AppState extends ChangeNotifier {
       _guard(gen, driver.fetchLineStats, (v) => _lineStats = v),
       refreshWifiConfig(),
       _guard(gen, _checkInternet, (v) => _hasInternet = v),
+      _refreshUsage(driver, gen),
       if (capabilities.supportsSms) _guard(gen, driver.fetchSms, (v) => _smsList = v),
     ]);
     if (gen != _generation) return;
@@ -622,6 +627,43 @@ class AppState extends ChangeNotifier {
     _wifiConfig = next ?? const WifiConfig(loadedFromRouter: false);
     _isLoadingWifi = false;
     notifyListeners();
+  }
+
+  // ---- usage ----
+
+  static const _kUsagePrefix = 'nm_usage_';
+
+  /// Null until the user sets it up.
+  UsagePlan? get usage => _usage;
+  UsagePlan? _usage;
+  String get usageProblem => _usageProblem;
+  String _usageProblem = '';
+  bool get supportsUsage => _driver is TrafficCounter;
+
+  Future<void> _refreshUsage(RouterDriver driver, int gen) async {
+    if (driver is! TrafficCounter || _usage == null) return;
+    try {
+      final now = await (driver as TrafficCounter).fetchTraffic();
+      final plan = _usage;
+      if (gen != _generation || plan == null) return;
+      _usage = plan.add(now, DateTime.now());
+      _usageProblem = '';
+      await _save('$_kUsagePrefix${activeProfile!.id}', _usage!.toJson());
+    } catch (e) {
+      if (gen != _generation) return;
+      _usageProblem = '$e'.replaceFirst('Bad state: ', '');
+    }
+    notifyListeners();
+  }
+
+  Future<void> setUsagePlan({required double limitGb, required double usedGb, required DateTime renews}) async {
+    final profile = activeProfile, driver = _driver;
+    if (profile == null || driver == null) return;
+    // Counting restarts from the figure just typed in.
+    _usage = UsagePlan(renews: renews).edited(limitGb: limitGb, usedGb: usedGb, renews: renews);
+    await _save('$_kUsagePrefix${profile.id}', _usage!.toJson());
+    notifyListeners();
+    unawaited(_refreshUsage(driver, _generation));
   }
 
   // ---- sites for the whole house ----
