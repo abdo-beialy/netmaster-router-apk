@@ -162,7 +162,10 @@ class RouterWebBrowser implements RouterBrowser {
     // Works as soon as the new page can be used, without its pictures: one
     // that hangs would hold up every step. A page that says wlRefresh 1 is
     // about to load itself once more.
-    const settled = async (limit) => {
+    // After a command the router first answers with a page that only waits for
+    // it to be applied, which takes seconds; asking again meanwhile makes it
+    // slower and shows the old list. [patience] is how long such a page gets.
+    const settled = async (limit, patience = 700) => {
       const end = Date.now() + limit;
       let last = seen, since = Date.now();
       while (Date.now() < end) {
@@ -173,7 +176,7 @@ class RouterWebBrowser implements RouterBrowser {
         if (d !== last) { last = d; since = Date.now(); }
         const quiet = Date.now() - since;
         const again = String(w.wlRefresh) === '1';
-        if (pick() ? !again || quiet > 4000 : d.readyState === 'complete' && quiet > 700) {
+        if (pick() ? !again || quiet > 4000 : d.readyState === 'complete' && quiet > (gone(d) ? 0 : patience)) {
           seen = d;
           // The page marks its network and choices once the pictures are in.
           if (pick() && d.readyState !== 'complete' && typeof w.frmLoad === 'function') try { w.frmLoad(); } catch (e) {}
@@ -182,6 +185,7 @@ class RouterWebBrowser implements RouterBrowser {
       }
       return false;
     };
+    const gone = (d) => /stcLoggedOff|stcButtonsOff|activatesession/i.test(d.documentElement.outerHTML);
     const page = () => {
       const w = f.contentWindow;
       w.alert = (m) => { said = String(m); };
@@ -229,7 +233,12 @@ class RouterWebBrowser implements RouterBrowser {
     const press = async (n, step, act) => {
       said = '';
       act(page());
-      const came = said ? true : await settled(20000);
+      const came = said ? true : await settled(25000, 12000);
+      if (!said && !pick()) {
+        let d = null;
+        try { d = f.contentWindow.document; } catch (e) {}
+        trace.push(n + ' ' + step + ' left a page of ' + (d ? d.documentElement.outerHTML.length : 0) + lap());
+      }
       if (!said) { if (!came) await open(); await go(n); }
       const now = read();
       trace.push(n + ' ' + step + (came ? '' : ' (no answer)') + ': ' + (said || now.mode + '/' + now.macs.length) + lap());

@@ -184,8 +184,8 @@ void main() {
   });
 
   test('Update fallback version matches pubspec release (no update loop)', () {
-    expect(AppUpdateService.currentVersion, '1.9.5');
-    expect(AppUpdateService.isNewerVersion('1.9.5', AppUpdateService.currentVersion), isFalse);
+    expect(AppUpdateService.currentVersion, '1.9.6');
+    expect(AppUpdateService.isNewerVersion('1.9.6', AppUpdateService.currentVersion), isFalse);
   });
 
   test('Device naming Arabic fallback, never Connected Device', () {

@@ -53,7 +53,7 @@ Future<void> toggleInternet(BuildContext context, AppState state, ConnectedDevic
           done: (block ? state.t('النت اتوقف عن $name', 'Internet is off for $name') : state.t('النت رجع لـ $name', 'Internet is back for $name')) +
               state.t(' (${state.blockSeconds} ث)', ' (${state.blockSeconds}s)') +
               // Slow enough to want to know why.
-              ((state.blockSeconds ?? 0) > 15 && state.blockTimes.isNotEmpty ? '\n\u2066${state.blockTimes}\u2069' : '')));
+              ((state.blockSeconds ?? 0) > 40 && state.blockTimes.isNotEmpty ? '\n\u2066${state.blockTimes}\u2069' : '')));
 }
 
 class DevicesScreen extends StatefulWidget {
@@ -241,7 +241,7 @@ class _DeviceRowState extends State<_DeviceRow> {
                 if (state.isMyPhone(d)) ...[const SizedBox(width: 8), StatusTag(t('موبايلك', 'This phone'), c.ok)],
               ]),
               if (state.pendingBlocks[d.mac] case final on?)
-                Text(on ? t('بيتوقف… كمّل عادي', 'Blocking… carry on') : t('بيرجع… كمّل عادي', 'Releasing… carry on'),
+                Text(on ? t('الراوتر بيوقفه… كمّل عادي', 'The router is blocking it… carry on') : t('الراوتر بيرجّعه… كمّل عادي', 'The router is releasing it… carry on'),
                     style: context.text.bodySmall?.copyWith(color: c.accent, fontWeight: FontWeight.w600))
               else if (about.isNotEmpty) Text(about, style: context.text.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
               FittedBox(
@@ -252,14 +252,15 @@ class _DeviceRowState extends State<_DeviceRow> {
             ]),
           ),
           const SizedBox(width: 8),
-          if (_busy || state.pendingBlocks.containsKey(d.mac))
+          if (_busy && !state.pendingBlocks.containsKey(d.mac))
             const SizedBox(width: 52, child: Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.5))))
           else if (canBlock)
             Semantics(
               label: t('النت لـ ${state.nameOf(d)}', 'Internet for ${state.nameOf(d)}'),
               child: Switch(
-                value: !d.isBlocked,
-                onChanged: (_) async {
+                // Moves at once; it goes back if the router refuses.
+                value: !(state.pendingBlocks[d.mac] ?? d.isBlocked),
+                onChanged: state.pendingBlocks.containsKey(d.mac) ? null : (_) async {
                   setState(() => _busy = true);
                   await toggleInternet(context, state, d);
                   if (mounted) setState(() => _busy = false);
