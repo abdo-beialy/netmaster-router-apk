@@ -20,7 +20,7 @@ class AppUpdateInfo {
 class AppUpdateService {
   /// Fallback only, kept in sync with pubspec; the real installed version
   /// is read from the platform so the update check can never loop.
-  static const String currentVersion = '1.9.4';
+  static const String currentVersion = '1.9.5';
   static String? _installedVersion;
 
   static Future<String> installedVersion() async {

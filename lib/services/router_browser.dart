@@ -64,7 +64,6 @@ class RouterWebBrowser implements RouterBrowser {
   /// page is about, for pages that hold several.
   static String usePage(String path, String? network, List<PageField>? fields) => '''
     const network = ${jsonEncode(network)}, fields = ${jsonEncode(fields?.map((f) => {'name': f.name, 'value': f.value, 'secret': f.secret}).toList())};
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const f = document.createElement('iframe');
     let loads = 0;
     f.onload = () => { loads++; };
@@ -153,9 +152,9 @@ class RouterWebBrowser implements RouterBrowser {
   /// switched on before the MAC is added, and then read again.
   static String useFilter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false, bool ready = false}) => '''
     const mac = ${jsonEncode(mac)}, block = $block, skip = ${jsonEncode([...skip])}, dropOld = $dropOld, ready = $ready;
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const f = document.createElement('iframe');
     let seen = null, said = '', trace = [], clock = Date.now();
+    window.nbTrace = trace;
     const lap = () => { const s = ((Date.now() - clock) / 1000).toFixed(1); clock = Date.now(); return ' ' + s + 's'; };
     f.style.cssText = 'position:absolute;left:-3000px;width:1000px;height:1000px';
     document.documentElement.appendChild(f);
@@ -327,7 +326,16 @@ class RouterWebBrowser implements RouterBrowser {
   @override
   Future<FilterResult> filter(String mac, bool block,
       {Iterable<String> skip = const [], bool dropOld = false, bool ready = false}) async {
-    final v = await _ask(useFilter(mac, block, skip: skip, dropOld: dropOld, ready: ready), const Duration(seconds: 120)) as Map;
+    final Map v;
+    try {
+      v = await _ask(useFilter(mac, block, skip: skip, dropOld: dropOld, ready: ready), const Duration(seconds: 75)) as Map;
+    } on TimeoutException {
+      Object? reached;
+      try {
+        reached = await _ask("return (window.nbTrace || []).join('\\n');", const Duration(seconds: 3));
+      } catch (_) {}
+      throw StateError('stopped after 75s\n${reached ?? 'the page does not answer'}');
+    }
     return (
       done: [for (final n in v['done'] as List) '$n'],
       refused: {for (final e in (v['refused'] as Map).entries) '${e.key}': '${e.value}'},
@@ -340,6 +348,26 @@ class RouterWebBrowser implements RouterBrowser {
   static String wrap(int id, String body) => '''
 (async () => {
   let out;
+  // Nobody sees this page, and hidden pages get their timers slowed down to
+  // one a second or even one a minute. A worker's timers are left alone.
+  const run = window.nbRun = $id;
+  if (!window.nbTick) {
+    const waiting = new Map();
+    let next = 0, worker = null;
+    try {
+      worker = new Worker(URL.createObjectURL(new Blob(['onmessage = (e) => setTimeout(() => postMessage(e.data[0]), e.data[1])'])));
+      worker.onmessage = (e) => { const r = waiting.get(e.data); waiting.delete(e.data); if (r) r(); };
+    } catch (e) {}
+    window.nbTick = (ms) => new Promise((r) => {
+      setTimeout(r, ms);
+      if (worker) { waiting.set(++next, r); worker.postMessage([next, ms]); }
+    });
+  }
+  const sleep = async (ms) => {
+    await window.nbTick(ms);
+    // A newer request means nobody waits for this one any more.
+    if (window.nbRun !== run) throw 'stopped';
+  };
   try { out = { id: $id, value: await (async () => { $body })() }; } catch (e) { out = { id: $id, error: String(e) }; }
   $_channel.postMessage(JSON.stringify(out));
 })();''';
