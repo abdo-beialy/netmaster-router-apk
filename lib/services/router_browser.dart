@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:webview_flutter/webview_flutter.dart';
 
-import 'device_details.dart';
 import 'dzs_driver.dart';
 import 'router_http.dart';
 
@@ -146,67 +145,6 @@ class RouterWebBrowser implements RouterBrowser {
       // The page may still be finishing the save.
       setTimeout(() => f.remove(), fields ? 15000 : 0);
     }''';
-
-  /// Opens a page in a hidden frame and notes what its own scripts ask the
-  /// router, for each band it offers. Nothing on it is pressed.
-  static String watchPage(String path) => '''
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const f = document.createElement('iframe');
-    const calls = [], seen = {};
-    const note = (asked, answer) => {
-      // A page that keeps asking: the first two answers show what changes.
-      if ((seen[asked] = (seen[asked] || 0) + 1) < 3 && calls.length < 24) calls.push({ asked, answer: String(answer).slice(0, 60000) });
-    };
-    const listen = () => {
-      try {
-        const w = f.contentWindow, x = w.XMLHttpRequest.prototype;
-        if (x.netbig) return;
-        x.netbig = true;
-        w.alert = () => {};
-        w.confirm = () => false;
-        const open = x.open, send = x.send;
-        x.open = function (m, u) { this.netbigUrl = String(u); return open.apply(this, arguments); };
-        x.send = function (body) {
-          this.addEventListener('loadend', () => {
-            let t = '';
-            try { t = this.responseText; } catch (e) { try { t = JSON.stringify(this.response); } catch (e) {} }
-            if (!/\\.(js|css|html?|asp)\\b/i.test(this.netbigUrl)) note(typeof body === 'string' && body ? body : this.netbigUrl, this.status + '' === '200' ? t : 'HTTP ' + this.status);
-          });
-          return send.apply(this, arguments);
-        };
-      } catch (e) {}
-    };
-    const timer = setInterval(listen, 5);
-    // A page that finds itself signed out would replace the whole window.
-    f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
-    let loaded = false;
-    f.onload = () => { loaded = true; };
-    f.src = ${jsonEncode(path)};
-    f.style.cssText = 'position:absolute;left:-3000px;width:1000px;height:1000px';
-    document.documentElement.appendChild(f);
-    try {
-      for (let i = 0; i < 90 && !loaded; i++) await sleep(100);
-      if (!loaded) throw 'the page did not open';
-      const d = f.contentWindow.document;
-      if (/stcLoggedOff|stcButtonsOff|activatesession/i.test(d.documentElement.outerHTML)) throw 'signed out';
-      await sleep(7000);
-      const band = [...d.querySelectorAll('select')].find((e) => /band/i.test(e.name + e.id) && !/width|wdth/i.test(e.name + e.id));
-      if (band && band.options.length > 1) {
-        band.selectedIndex = band.selectedIndex === 0 ? 1 : 0;
-        band.dispatchEvent(new Event('change', { bubbles: true }));
-        await sleep(6000);
-      }
-      return calls;
-    } finally {
-      clearInterval(timer);
-      f.remove();
-    }''';
-
-  @override
-  Future<List<PageCall>> watch(String path) async => [
-        for (final c in await _ask(watchPage(path), const Duration(seconds: 28)) as List)
-          (asked: '${c['asked']}', answer: '${c['answer']}'),
-      ];
 
   /// Runs [body] in the page and posts what it returns.
   static String wrap(int id, String body) => '''

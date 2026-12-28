@@ -11,7 +11,6 @@ import '../l10n/app_strings.dart';
 import '../models/router_models.dart';
 import 'device_naming.dart';
 import 'dzs_driver.dart';
-import 'device_details.dart';
 import 'house_dns.dart';
 import 'oui_lookup.dart';
 import 'router_driver.dart';
@@ -646,14 +645,6 @@ class AppState extends ChangeNotifier {
     _wifiConfig = next ?? const WifiConfig(loadedFromRouter: false);
     _isLoadingWifi = false;
     notifyListeners();
-  }
-
-  bool get supportsDeviceDetails => _driver is DeviceDetailSource;
-
-  Future<DeviceDetails> fetchDeviceDetails() async {
-    final driver = _driver;
-    if (driver is! DeviceDetailSource || !await _loggedIn()) throw StateError(t('الراوتر مش متصل دلوقتي', 'The router is not connected'));
-    return (driver as DeviceDetailSource).fetchDeviceDetails();
   }
 
   // ---- usage ----

@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netmaster_router/models/router_models.dart';
-import 'package:netmaster_router/services/device_details.dart';
 import 'package:netmaster_router/services/dzs_driver.dart';
 import 'package:netmaster_router/services/router_driver.dart';
 import 'package:netmaster_router/services/router_http.dart';
@@ -209,10 +208,6 @@ class FakeBrowser implements RouterBrowser {
   }
 
   @override
-  Future<List<PageCall>> watch(String path) async =>
-      [(asked: '{"Req":"GetSta"}', answer: '{"list":[{"mac":"a8:11:22:33:4b:55","rx":"12"}]}')];
-
-  @override
   void close() {}
 }
 
@@ -372,30 +367,5 @@ void main() {
     await driver.connect();
     expect(await driver.reboot(), isTrue);
     expect(znid.requests, contains('/stclogout.cmd?reboot=1'));
-  });
-
-  test('finds what the router says about each device', () {
-    final d = DeviceDetails.from({
-      '/a': [
-        (
-          asked: '{"Req":"GetStations","sessionKey":"778899","ssid":"MyHome"}',
-          answer: jsonEncode({
-            'stations': jsonEncode([
-              {'macaddr': 'a8:11:22:33:4b:55', 'rssi': -50, 'txbytes': '123456', 'hostname': 'Mona-Phone'},
-              {'macaddr': 'B0:11:22:33:4B:66', 'rssi': -70, 'ip': '192.168.1.7'},
-            ]),
-            'rows': [
-              ['C0-11-22-33-4B-77', 'STA', '88'],
-            ],
-            'MyNet': 'x',
-          })
-        ),
-      ],
-    });
-    expect(d.devices['A8:11:22:33:4B:55'], {'rssi': '-50', 'txbytes': '123456', 'hostname': 'Mona-Phone'});
-    expect(d.devices['B0:11:22:33:4B:66']!['rssi'], '-70');
-    expect(d.devices['C0:11:22:33:4B:77'], {'#2': 'STA', '#3': '88'});
-    expect(d.report, allOf(contains('GetStations'), contains('txbytes'), contains('123456'), contains('MAC2')));
-    expect(d.report, isNot(matches(RegExp('Mona|MyHome|778899|192.168|4b:55|4b-77', caseSensitive: false))));
   });
 }

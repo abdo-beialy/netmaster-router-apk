@@ -8,7 +8,6 @@ import '../theme/app_theme.dart';
 import '../widgets/ui.dart';
 import 'add_router_wizard.dart';
 import 'admin_webview_screen.dart';
-import 'device_details_screen.dart';
 import 'router_login_sheet.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -168,10 +167,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           item(t('صفحة الراوتر', 'Router page'),
               onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => AdminWebViewScreen(profile: active, isArabic: state.isArabic)))),
-          if (state.supportsDeviceDetails)
-            item(t('تفاصيل كل جهاز', 'Details of each device'),
-                onTap: () => Navigator.of(context)
-                    .push(MaterialPageRoute(builder: (_) => DeviceDetailsScreen(state: state)))),
           if (state.capabilities.supportsReboot)
             item(t('إعادة تشغيل الراوتر', 'Restart router'), color: c.danger, onTap: () async {
               if (!await _confirm(
