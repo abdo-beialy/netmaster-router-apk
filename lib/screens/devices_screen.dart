@@ -50,7 +50,10 @@ Future<void> toggleInternet(BuildContext context, AppState state, ConnectedDevic
   toast(
       context,
       commandMessage(state, r,
-          done: block ? state.t('النت اتوقف عن $name', 'Internet is off for $name') : state.t('النت رجع لـ $name', 'Internet is back for $name')));
+          done: (block ? state.t('النت اتوقف عن $name', 'Internet is off for $name') : state.t('النت رجع لـ $name', 'Internet is back for $name')) +
+              state.t(' (${state.blockSeconds} ث)', ' (${state.blockSeconds}s)') +
+              // Slow enough to want to know why.
+              ((state.blockSeconds ?? 0) > 15 && state.blockTimes.isNotEmpty ? '\n\u2066${state.blockTimes}\u2069' : '')));
 }
 
 class DevicesScreen extends StatefulWidget {
@@ -237,7 +240,10 @@ class _DeviceRowState extends State<_DeviceRow> {
                 if (state.isMyTwin(d)) ...[const SizedBox(width: 8), StatusTag(t('غالباً موبايلك', 'Likely this phone'), c.ok)],
                 if (state.isMyPhone(d)) ...[const SizedBox(width: 8), StatusTag(t('موبايلك', 'This phone'), c.ok)],
               ]),
-              if (about.isNotEmpty) Text(about, style: context.text.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
+              if (state.pendingBlocks[d.mac] case final on?)
+                Text(on ? t('بيتوقف… كمّل عادي', 'Blocking… carry on') : t('بيرجع… كمّل عادي', 'Releasing… carry on'),
+                    style: context.text.bodySmall?.copyWith(color: c.accent, fontWeight: FontWeight.w600))
+              else if (about.isNotEmpty) Text(about, style: context.text.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
               FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text('\u2066${[if (d.ip.isNotEmpty) d.ip, if (d.hasRealMac) d.mac].join('  ')}\u2069',
@@ -246,7 +252,7 @@ class _DeviceRowState extends State<_DeviceRow> {
             ]),
           ),
           const SizedBox(width: 8),
-          if (_busy)
+          if (_busy || state.pendingBlocks.containsKey(d.mac))
             const SizedBox(width: 52, child: Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.5))))
           else if (canBlock)
             Semantics(

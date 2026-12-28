@@ -212,7 +212,7 @@ class FakeBrowser implements RouterBrowser {
   Set<String> old = {};
 
   @override
-  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false}) async {
+  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false, bool ready = false}) async {
     if (refuse case final why?) {
       if (why.contains('signed out')) refuse = null;
       throw StateError(why);

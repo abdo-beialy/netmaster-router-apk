@@ -149,7 +149,13 @@ class AppState extends ChangeNotifier {
   bool _devicesShown = false;
 
   /// Seconds the last login and the first device list took.
-  int? loginSeconds, devicesSeconds;
+  int? loginSeconds, devicesSeconds, blockSeconds;
+
+  /// Blocks (true) and releases (false) the router is still working on.
+  final pendingBlocks = <String, bool>{};
+
+  /// Every step of the last block and its time.
+  String get blockTimes => switch (_driver) { DzsZnidFtthDriver d => d.blockTimes, _ => '' };
 
   String? get connectionTimes {
     if (loginSeconds == null || devicesSeconds == null || (activeProfile?.isDemo ?? true)) return null;
@@ -157,6 +163,7 @@ class AppState extends ChangeNotifier {
     return [
       t('الدخول $loginSeconds ث', 'Login ${loginSeconds}s'),
       t('الأجهزة $devicesSeconds ث', 'Devices ${devicesSeconds}s'),
+      if (blockSeconds != null) t('آخر وقف $blockSeconds ث', 'Last block ${blockSeconds}s'),
       if (slow != null) '\u2066${slow.$1} ${(slow.$2.inMilliseconds / 1000).toStringAsFixed(1)}s\u2069',
     ].join(' · ');
   }
@@ -541,8 +548,17 @@ class AppState extends ChangeNotifier {
       final clock = Stopwatch()..start();
       // Asked together, but the list does not wait for the block pages.
       final blocks = driver.fetchBlockedMacs().then<Set<String>?>((v) => v, onError: (_) => null);
-      final raw = await driver.fetchDevices();
+      var raw = await driver.fetchDevices();
       if (gen != _generation) return;
+      // Without the router's own list only addresses are seen. That says who
+      // is here now, but must not wipe out the devices already known.
+      if (!raw.any((d) => d.hasRealMac) && _devices.any((d) => d.hasRealMac)) {
+        final here = {for (final d in raw) d.ip};
+        raw = [
+          for (final d in _devices)
+            if (d.hasRealMac) d.copyWith(isOnline: here.contains(d.ip)),
+        ];
+      }
       final known = {for (final d in _devices) d.mac: d};
       _devices = _merge([
         for (final d in raw)
@@ -822,7 +838,17 @@ class AppState extends ChangeNotifier {
     if (!await _loggedIn()) return CommandResult.failed;
     final id = activeProfile!.id;
     if (driver case final OldBlockList d) d.dropOldBlocks = dropOld;
-    final result = await driver.setDeviceBlocked(device.mac, block);
+    final clock = Stopwatch()..start();
+    pendingBlocks[device.mac] = block;
+    notifyListeners();
+    final CommandResult result;
+    try {
+      result = await driver.setDeviceBlocked(device.mac, block);
+    } finally {
+      pendingBlocks.remove(device.mac);
+      blockSeconds = clock.elapsed.inSeconds;
+      notifyListeners();
+    }
     if (!result.accepted || gen != _generation) return result;
     if (block) {
       _blocks[device.mac] = {..._deviceToJson(device), 'by': by};

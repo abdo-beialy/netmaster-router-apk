@@ -49,7 +49,7 @@ class FakeRouter implements RouterDriver {
   final Set<String> blocked = {};
   final Set<String> offline = {};
   int signedOut = 0;
-  bool connectHangs = false, refuse = false;
+  bool connectHangs = false, refuse = false, onlyAddresses = false;
   static const tv = 'AA:BB:CC:00:00:01', pc = 'AC:BB:CC:00:00:02';
 
   @override
@@ -59,7 +59,7 @@ class FakeRouter implements RouterDriver {
   }
 
   @override
-  Future<List<ConnectedDevice>> fetchDevices() async => [
+  Future<List<ConnectedDevice>> fetchDevices() async => onlyAddresses ? const [ConnectedDevice(mac: '', ip: '192.0.2.49', hostname: '', vendor: '', category: DeviceCategory.unknown)] : [
         for (final (m, n) in [(tv, 'LivingRoomTV'), (pc, 'Work-Laptop')])
           if (!blocked.contains(m)) ConnectedDevice(mac: m, ip: '192.0.2.${m.codeUnitAt(16)}', hostname: n, vendor: '', category: DeviceCategory.unknown, isOnline: !offline.contains(m)),
       ];
@@ -223,6 +223,17 @@ void main() {
     router.offline.clear();
     await s.refreshAll();
     expect(s.unknownDevices.map((d) => d.mac), [FakeRouter.pc]);
+    s.dispose();
+  });
+
+  test('a failed read of the router keeps the devices already known', () async {
+    final router = FakeRouter();
+    final s = await open(router);
+    await s.addOrUpdateProfile(profile);
+    await until(() => s.devices.length == 2 && !s.isRefreshing);
+    router.onlyAddresses = true;
+    await s.refreshAll();
+    expect({for (final d in s.devices) d.mac}, {FakeRouter.tv, FakeRouter.pc});
     s.dispose();
   });
 

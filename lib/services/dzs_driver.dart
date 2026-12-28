@@ -190,7 +190,7 @@ abstract class RouterBrowser {
   Future<void> fill(String path, List<PageField> fields, {String? network});
 
   /// Puts [mac] on the block list of every network but [skip], or takes it off.
-  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip, bool dropOld});
+  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip, bool dropOld, bool ready});
   void close();
 }
 
@@ -620,16 +620,24 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
   @override
   bool dropOldBlocks = false;
 
+  /// Both lists were seen on, so there is nothing to look at first.
+  bool _listsOn = false;
+
+  /// Where the time of the last block went.
+  String blockTimes = '';
+
   /// Presses the block page's own buttons on every network that is on.
   Future<CommandResult> _blockOnPage(String mac, bool block) async {
     final drop = dropOldBlocks;
     dropOldBlocks = false;
     oldBlocks = {};
+    final clock = Stopwatch()..start();
     final guests = await _guestsNow();
     final skip = [for (final r in [0, 1]) for (final g in [1, 2, 3]) 'wl${r}_$g'].where((n) => !guests.contains(n));
+    blockTimes += 'networks ${clock.elapsed.inSeconds}s';
     FilterResult r;
     try {
-      r = await _browser!.filter(mac, block, skip: skip, dropOld: drop);
+      r = await _browser!.filter(mac, block, skip: skip, dropOld: drop, ready: _listsOn);
     } on StateError catch (e) {
       if (!e.message.contains('signed out')) rethrow;
       _signedIn = false;
@@ -637,6 +645,8 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
       r = await _browser!.filter(mac, block, skip: skip, dropOld: drop);
     }
     oldBlocks = r.old;
+    blockTimes += '\n${r.trace}';
+    if (block) _listsOn = r.done.isNotEmpty && r.refused.isEmpty;
     for (final MapEntry(key: n, value: says) in r.refused.entries) {
       // Nobody can join a radio that is off, and its list cannot change.
       final radio = await _page(_wifiPage(n.startsWith('wl1') ? 1 : 0));
@@ -651,10 +661,14 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
     mac = normalizeMac(mac);
     var sent = false;
     _problem = '';
+    final asked = Stopwatch()..start();
     try {
       return await _alone(() async {
+        blockTimes = 'waited ${asked.elapsed.inSeconds}s, ';
+        final login = Stopwatch()..start();
         // The way in is known only after signing in.
         if (!_signedIn) await _page('/wlmacflt.cmd?action=viewAll');
+        blockTimes += 'login ${login.elapsed.inSeconds}s, ';
         if (_viaBrowser) return await _blockOnPage(mac, block);
         final before = await _filters();
         // In "allow" mode the list is the only devices let in: adding or

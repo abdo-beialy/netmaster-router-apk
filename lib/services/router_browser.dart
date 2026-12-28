@@ -29,7 +29,7 @@ class RouterWebBrowser implements RouterBrowser {
     const find = (w) => {
       try {
         const boxes = w.document.querySelectorAll('input[type=password]');
-        if (boxes.length === 1 && w.document.readyState === 'complete') return w;
+        if (boxes.length === 1 && w.document.readyState !== 'loading') return w;
         for (let i = 0; i < w.frames.length; i++) { const f = find(w.frames[i]); if (f) return f; }
       } catch (e) {}
       return null;
@@ -151,28 +151,37 @@ class RouterWebBrowser implements RouterBrowser {
   /// types the MAC and presses the page's own buttons. The router forgets the
   /// list's on/off choice unless something is saved after it, so the list is
   /// switched on before the MAC is added, and then read again.
-  static String useFilter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false}) => '''
-    const mac = ${jsonEncode(mac)}, block = $block, skip = ${jsonEncode([...skip])}, dropOld = $dropOld;
+  static String useFilter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false, bool ready = false}) => '''
+    const mac = ${jsonEncode(mac)}, block = $block, skip = ${jsonEncode([...skip])}, dropOld = $dropOld, ready = $ready;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const f = document.createElement('iframe');
-    let loads = 0, said = '', trace = [];
-    f.onload = () => { loads++; };
+    let seen = null, said = '', trace = [], clock = Date.now();
+    const lap = () => { const s = ((Date.now() - clock) / 1000).toFixed(1); clock = Date.now(); return ' ' + s + 's'; };
     f.style.cssText = 'position:absolute;left:-3000px;width:1000px;height:1000px';
     document.documentElement.appendChild(f);
     const pick = () => { try { return f.contentWindow.document.querySelector('select[name=wlSsidIdx]'); } catch (e) { return null; } };
-    // A page that says wlRefresh 1 is about to load itself once more.
-    const settled = async (from, limit) => {
+    // Works as soon as the new page can be used, without its pictures: one
+    // that hangs would hold up every step. A page that says wlRefresh 1 is
+    // about to load itself once more.
+    const settled = async (limit) => {
       const end = Date.now() + limit;
-      while (loads <= from) { if (Date.now() > end) return false; await sleep(50); }
-      for (let seen = loads, since = Date.now(); Date.now() < end;) {
-        await sleep(100);
-        if (loads !== seen) { seen = loads; since = Date.now(); }
+      let last = seen, since = Date.now();
+      while (Date.now() < end) {
+        await sleep(40);
+        let d = null, w = null;
+        try { w = f.contentWindow; d = w.document; } catch (e) {}
+        if (!d || d === seen || d.URL === 'about:blank' || d.readyState === 'loading') continue;
+        if (d !== last) { last = d; since = Date.now(); }
         const quiet = Date.now() - since;
-        let again = false;
-        try { again = String(f.contentWindow.wlRefresh) === '1'; } catch (e) {}
-        if (quiet > (again ? 4000 : pick() ? 200 : 700)) break;
+        const again = String(w.wlRefresh) === '1';
+        if (pick() ? !again || quiet > 4000 : d.readyState === 'complete' && quiet > 700) {
+          seen = d;
+          // The page marks its network and choices once the pictures are in.
+          if (pick() && d.readyState !== 'complete' && typeof w.frmLoad === 'function') try { w.frmLoad(); } catch (e) {}
+          return true;
+        }
       }
-      return true;
+      return false;
     };
     const page = () => {
       const w = f.contentWindow;
@@ -184,10 +193,8 @@ class RouterWebBrowser implements RouterBrowser {
     // Wi-Fi may drop for a moment after a change, so this keeps trying.
     const open = async () => {
       for (let tries = 0; tries < 8; tries++) {
-        const from = loads;
         f.src = '/wlmacflt.cmd?action=viewAll';
-        await settled(from, 6000);
-        if (pick()) return;
+        if (await settled(10000) && pick()) { trace.push('open' + lap()); return; }
         let t = '';
         try { t = f.contentWindow.document.documentElement.outerHTML; } catch (e) {}
         if (/stcLoggedOff|stcButtonsOff|activatesession/i.test(t)) throw 'signed out';
@@ -200,10 +207,10 @@ class RouterWebBrowser implements RouterBrowser {
         const s = pick();
         if (!s) { await open(); continue; }
         if (s.value === n) return;
-        const from = loads;
         s.value = n;
         page().pageRefresh();
-        await settled(from, 6000);
+        await settled(10000);
+        trace.push(n + ' shown' + lap());
       }
       throw n + ' did not open';
     };
@@ -221,13 +228,12 @@ class RouterWebBrowser implements RouterBrowser {
       return { mode, deny: radios[names.indexOf('deny')], ticks, macs, others: macs.filter((m) => m !== mac) };
     };
     const press = async (n, step, act) => {
-      const from = loads;
       said = '';
       act(page());
-      const came = said ? true : await settled(from, 8000);
-      if (!said) await go(n);
+      const came = said ? true : await settled(20000);
+      if (!said) { if (!came) await open(); await go(n); }
       const now = read();
-      trace.push(n + ' ' + step + (came ? '' : ' (no answer)') + ': ' + (said || now.mode + '/' + now.macs.length));
+      trace.push(n + ' ' + step + (came ? '' : ' (no answer)') + ': ' + (said || now.mode + '/' + now.macs.length) + lap());
       return now;
     };
     const remove = (n, gone) => press(n, 'remove', (w) => {
@@ -244,7 +250,7 @@ class RouterWebBrowser implements RouterBrowser {
       const names = [...pick().options].map((o) => o.value).filter((n) => !skip.includes(n));
       const refused = {}, check = [], old = new Set();
       // Look before touching anything.
-      if (block && !dropOld) {
+      if (block && !dropOld && !ready) {
         for (const n of names) {
           await go(n);
           const now = read();
@@ -254,7 +260,7 @@ class RouterWebBrowser implements RouterBrowser {
         if (old.size) return { done: [], refused, old: [...old], trace: 'a switched-off list has other devices' };
       }
       // The last network looked at is still open, so it goes first.
-      for (const n of [...names].reverse()) {
+      for (const n of block && !ready ? [...names].reverse() : names) {
         await go(n);
         let now = read();
         if (now.mode === 'allow') throw n + ' is set to let in only the devices on its list';
@@ -319,8 +325,9 @@ class RouterWebBrowser implements RouterBrowser {
     }''';
 
   @override
-  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false}) async {
-    final v = await _ask(useFilter(mac, block, skip: skip, dropOld: dropOld), const Duration(seconds: 100)) as Map;
+  Future<FilterResult> filter(String mac, bool block,
+      {Iterable<String> skip = const [], bool dropOld = false, bool ready = false}) async {
+    final v = await _ask(useFilter(mac, block, skip: skip, dropOld: dropOld, ready: ready), const Duration(seconds: 120)) as Map;
     return (
       done: [for (final n in v['done'] as List) '$n'],
       refused: {for (final e in (v['refused'] as Map).entries) '${e.key}': '${e.value}'},
@@ -401,7 +408,7 @@ class RouterWebBrowser implements RouterBrowser {
       _alert = '';
       _loaded = Completer<void>();
       await web.loadRequest(Uri.parse('$base/'));
-      await _loaded!.future.timeout(const Duration(seconds: 4), onTimeout: () {});
+      await _loaded!.future.timeout(const Duration(seconds: 2), onTimeout: () {});
 
       var sent = false;
       var end = DateTime.now().add(const Duration(seconds: 8));
@@ -423,7 +430,7 @@ class RouterWebBrowser implements RouterBrowser {
         } catch (_) {
           // The page was changing at that moment.
         }
-        await Future<void>.delayed(const Duration(milliseconds: 700));
+        await Future<void>.delayed(const Duration(milliseconds: 250));
       }
       if (!sent) continue;
       says = _alert;
