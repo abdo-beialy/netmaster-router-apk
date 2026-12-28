@@ -310,15 +310,17 @@ void main() {
 
   test('counts usage across restarts and renewals', () {
     var p = UsagePlan(renews: DateTime(2027, 1, 31)).edited(limitGb: 200, usedGb: 68.2, renews: DateTime(2027, 1, 31));
-    p = p.add((down: 50 * UsagePlan.gb, up: UsagePlan.gb), DateTime(2027, 1, 1));
+    p = p.add((down: 50 * UsagePlan.gb, up: UsagePlan.gb, line: 'ppp0'), DateTime(2027, 1, 1));
     expect(p.usedGb, closeTo(68.2, .01));
-    p = p.add((down: 60 * UsagePlan.gb, up: 2 * UsagePlan.gb), DateTime(2027, 1, 2));
+    p = p.add((down: 60 * UsagePlan.gb, up: 2 * UsagePlan.gb, line: 'ppp0'), DateTime(2027, 1, 2));
     expect(p.usedGb, closeTo(79.2, .01));
-    p = p.add((down: 3 * UsagePlan.gb, up: 0), DateTime(2027, 1, 3)); // restarted
+    p = p.add((down: 3 * UsagePlan.gb, up: 0, line: 'ppp0'), DateTime(2027, 1, 3)); // restarted
     expect(p.usedGb, closeTo(82.2, .01));
     p = UsagePlan.fromJson(jsonDecode(jsonEncode(p.toJson())) as Map<String, dynamic>)!;
-    p = p.add((down: 4 * UsagePlan.gb, up: 0), DateTime(2027, 2, 1));
+    p = p.add((down: 4 * UsagePlan.gb, up: 0, line: 'ppp0'), DateTime(2027, 2, 1));
     expect((p.usedGb, p.renews), (1.0, DateTime(2027, 2, 28)));
+    p = p.add((down: 900 * UsagePlan.gb, up: 0, line: 'gpon0'), DateTime(2027, 2, 2)); // another line
+    expect((p.usedGb, p.down), (1.0, UsagePlan.gb));
   });
 
   test('finds the internet line in the counters', () {
@@ -327,8 +329,8 @@ void main() {
         '<tr><td>eth0</td><td>9</td><td>1</td><td>0</td><td>0</td><td>9</td><td>1</td><td>0</td><td>0</td></tr>'
         '<tr><td>gpon0</td><td>9000</td><td>1</td><td>0</td><td>0</td><td>800</td><td>1</td><td>0</td><td>0</td></tr>PPP</table>';
     final rows = DzsZnidFtthDriver.tableRows(html);
-    expect(parseTraffic(rows), (down: 9000, up: 800));
-    expect(parseTraffic([...rows, ['1', 'x'], ['ppp0.1', '7,000', '1', '0', '0', '600', '1', '0', '0']]), (down: 7000, up: 600));
+    expect(parseTraffic(rows), (down: 9000, up: 800, line: 'gpon0'));
+    expect(parseTraffic([...rows, ['1', 'x'], ['ppp0.1', '7,000', '1', '0', '0', '600', '1', '0', '0']]), (down: 7000, up: 600, line: 'ppp0.1'));
     expect(parseTraffic([['eth0', '1', '2', '3', '4']]), isNull);
   });
 

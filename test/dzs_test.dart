@@ -207,6 +207,24 @@ class FakeBrowser implements RouterBrowser {
     if (fields.any((f) => f.name.contains('Enbl_wl0v1'))) guestOn = true;
   }
 
+  final lists = <String, Set<String>>{'wl0': {}, 'wl0_1': {}, 'wl1': {}};
+  String radioOffSays = '';
+
+  @override
+  Future<FilterState> filter({String? network, String? mac, bool block = false}) async {
+    final n = network ?? 'wl0';
+    if (mac != null && refuse != null) throw StateError(refuse!);
+    if (mac != null && n != 'wl1') block ? lists[n]!.add(mac) : lists[n]!.remove(mac);
+    if (mac != null && n == 'wl1' && radioOffSays.isEmpty) block ? lists[n]!.add(mac) : lists[n]!.remove(mac);
+    return (
+      networks: lists.keys.toList(),
+      network: n,
+      mode: lists[n]!.isEmpty ? 'disabled' : 'deny',
+      macs: lists[n]!,
+      says: n == 'wl1' ? radioOffSays : '',
+    );
+  }
+
   @override
   void close() {}
 }
@@ -367,5 +385,21 @@ void main() {
     await driver.connect();
     expect(await driver.reboot(), isTrue);
     expect(znid.requests, contains('/stclogout.cmd?reboot=1'));
+  });
+
+  test('blocks with the buttons of the router page and says why it cannot', () async {
+    final page = FakeBrowser((ok: true, tried: true, says: ''));
+    DzsZnidFtthDriver.openBrowser = () => page;
+    const mac = '5A:00:00:00:00:09';
+    expect(await driver.setDeviceBlocked(mac, true), CommandResult.confirmed);
+    // The guest network is off, so nobody can join it.
+    expect(page.lists, {'wl0': {mac}, 'wl0_1': <String>{}, 'wl1': {mac}});
+    expect(await driver.setDeviceBlocked(mac, false), CommandResult.confirmed);
+    page.radioOffSays = 'cannot be changed now';
+    expect(await driver.setDeviceBlocked(mac, true), CommandResult.failed);
+    expect(driver.problem, 'wl1: cannot be changed now');
+    page.refuse = 'add: signed out';
+    expect(await driver.setDeviceBlocked(mac, true), CommandResult.failed);
+    expect(driver.problem, 'add: signed out');
   });
 }

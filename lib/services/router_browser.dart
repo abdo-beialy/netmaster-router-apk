@@ -146,6 +146,114 @@ class RouterWebBrowser implements RouterBrowser {
       setTimeout(() => f.remove(), fields ? 15000 : 0);
     }''';
 
+  /// Works the block list the way a person does: picks the network, types the
+  /// MAC, presses the page's own buttons, then opens the page again and reads
+  /// what the router kept. Without [mac] it only reads.
+  static String useFilter(String? network, String? mac, bool block) => '''
+    const network = ${jsonEncode(network)}, mac = ${jsonEncode(mac)}, block = $block;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const f = document.createElement('iframe');
+    let loads = 0, said = '', step = 'open';
+    f.onload = () => { loads++; };
+    f.style.cssText = 'position:absolute;left:-3000px;width:1000px;height:1000px';
+    document.documentElement.appendChild(f);
+    const settled = async (from, limit) => {
+      const end = Date.now() + limit;
+      while (loads <= from) { if (Date.now() > end) return false; await sleep(100); }
+      for (let n = -1; n !== loads;) { n = loads; await sleep(600); }
+      return true;
+    };
+    const pick = () => { try { return f.contentWindow.document.querySelector('select[name=wlSsidIdx]'); } catch (e) { return null; } };
+    const page = () => {
+      const w = f.contentWindow;
+      w.alert = (m) => { said = String(m); };
+      w.confirm = () => true;
+      return w;
+    };
+    // Wi-Fi may drop for a moment after a change, so this keeps trying.
+    const open = async () => {
+      for (let tries = 0; tries < 5; tries++) {
+        let from = loads;
+        f.src = '/wlmacflt.cmd?action=viewAll';
+        await settled(from, 6000);
+        let s = pick();
+        if (!s) {
+          let t = '';
+          try { t = f.contentWindow.document.documentElement.outerHTML; } catch (e) {}
+          if (/stcLoggedOff|stcButtonsOff|activatesession/i.test(t)) throw 'signed out';
+          await sleep(1500);
+          continue;
+        }
+        if (!network || s.value === network) return;
+        if (![...s.options].some((o) => o.value === network)) throw network + ' is not on the page';
+        from = loads;
+        s.value = network;
+        page().pageRefresh();
+        await settled(from, 6000);
+        s = pick();
+        if (s && s.value === network) return;
+      }
+      throw 'the block page did not open';
+    };
+    const press = async (go) => { const from = loads; go(page()); if (!said) await settled(from, 8000); };
+    const read = () => {
+      const w = page(), d = w.document;
+      const modes = [...String(w.modeClick).matchAll(/wlFltMacMode=(\\w+)/g)].map((m) => m[1].toLowerCase());
+      const names = modes.length === 3 ? modes : ['disabled', 'allow', 'deny'];
+      const radios = [...d.querySelectorAll('input[name=wlFltMacMode]')];
+      const find = (t) => (t.match(/([0-9a-f]{2}[:-]){5}[0-9a-f]{2}/gi) || []).map((m) => m.toUpperCase().replace(/-/g, ':'));
+      const ticks = [...d.querySelectorAll('input[name=rml]')];
+      const table = d.getElementById('macfilter');
+      const macs = [...ticks.flatMap((e) => find(e.value + ' ' + (e.closest('tr') || e).textContent)), ...find(table ? table.textContent : '')];
+      return { mode: names[radios.findIndex((r) => r.checked)] || 'unknown', deny: radios[names.indexOf('deny')], ticks, find, macs: [...new Set(macs)] };
+    };
+    try {
+      await open();
+      if (mac) {
+        let now = read();
+        if (now.mode === 'allow') throw 'the list is set to let in only the devices on it';
+        if (block && now.mode !== 'deny' && now.macs.some((m) => m !== mac)) throw 'an old list with other devices is switched off';
+        if (now.macs.includes(mac) !== block) {
+          step = block ? 'add' : 'remove';
+          await press((w) => {
+            if (block) {
+              w.document.querySelector('input[name=wlFltMacAddr]').value = mac;
+              w.addClick();
+            } else {
+              for (const e of now.ticks) e.checked = now.find(e.value + ' ' + (e.closest('tr') || e).textContent).includes(mac);
+              const form = w.document.forms[0];
+              w.removeClick(form.rml);
+            }
+          });
+          if (!said) { await open(); now = read(); }
+        }
+        if (!said && block && now.mode !== 'deny' && now.macs.includes(mac)) {
+          step = 'switch on';
+          await press(() => now.deny.click());
+          if (!said) { await open(); now = read(); }
+        }
+      }
+      const { mode, macs } = read();
+      const s = pick();
+      return { networks: [...s.options].map((o) => o.value), network: s.value, mode, macs, says: said };
+    } catch (e) {
+      throw step + ': ' + e;
+    } finally {
+      setTimeout(() => f.remove(), 0);
+    }''';
+
+  @override
+  Future<FilterState> filter({String? network, String? mac, bool block = false}) async {
+    final v = await _ask(useFilter(network, mac, block), const Duration(seconds: 60)) as Map;
+    return (
+      networks: [for (final n in v['networks'] as List) '$n'],
+      network: '${v['network']}',
+      mode: '${v['mode']}',
+      macs: {for (final m in v['macs'] as List) '$m'},
+      says: '${v['says']}',
+    );
+  }
+
   /// Runs [body] in the page and posts what it returns.
   static String wrap(int id, String body) => '''
 (async () => {

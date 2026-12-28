@@ -160,6 +160,10 @@ typedef PageField = ({String name, String value, bool secret});
 typedef PageControl = ({String name, String type, String value, bool on});
 typedef RouterPage = ({Map<String, String> vars, String text, List<PageControl> controls});
 
+/// The block list of one network, as its page shows it. [says] is what the
+/// page answered when it refused.
+typedef FilterState = ({List<String> networks, String network, String mode, Set<String> macs, String says});
+
 /// The router's own web page, used as the way in.
 abstract class RouterBrowser {
   Future<BrowserLogin> signIn(String base, String user, String password);
@@ -171,6 +175,9 @@ abstract class RouterBrowser {
   /// Fills the page's form and saves it. Throws the router's own words when
   /// it refuses.
   Future<void> fill(String path, List<PageField> fields, {String? network});
+
+  /// Reads the block list of [network] and, with [mac], changes it.
+  Future<FilterState> filter({String? network, String? mac, bool block});
   void close();
 }
 
@@ -524,17 +531,20 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
     return page;
   }
 
+  Future<Set<String>> _guestsNow() async {
+    if (_guests case final known?) return known;
+    final on = <String>{};
+    for (final radio in [0, 1]) {
+      final path = '/zhnwlcfg.cmd?curRadio=$radio';
+      final page = await _page(path);
+      on.addAll(_viaBrowser ? _guestsIn(await _browser!.read(path)) : guestsOn(page));
+    }
+    return _guests = on;
+  }
+
   /// The block list of every network a device could join.
   Future<List<MacFilterPage>> _filters() async {
-    if (_guests == null) {
-      final on = <String>{};
-      for (final radio in [0, 1]) {
-        final path = '/zhnwlcfg.cmd?curRadio=$radio';
-        final page = await _page(path);
-        on.addAll(_viaBrowser ? _guestsIn(await _browser!.read(path)) : guestsOn(page));
-      }
-      _guests = on;
-    }
+    await _guestsNow();
     var last = MacFilterPage.parse(await _page('/wlmacflt.cmd?action=viewAll'));
     if (last == null) throw StateError('no filter');
     final out = <MacFilterPage>[];
@@ -583,12 +593,42 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
     }
   }
 
+  /// Presses the block page's own buttons on every network that is on.
+  Future<CommandResult> _blockOnPage(String mac, bool block) async {
+    const list = '/wlmacflt.cmd?action=viewAll';
+    final guests = await _guestsNow();
+    await _page(list);
+    final all = (await _browser!.filter()).networks;
+    if (all.isEmpty) throw StateError('no networks on the block page');
+    var done = 0;
+    final refused = <String>[];
+    for (final n in all.where((n) => !n.contains('_') || guests.contains(n))) {
+      await _pageAgain(list);
+      final f = await _browser!.filter(network: n, mac: mac, block: block);
+      if ((f.mode == 'deny' && f.macs.contains(mac)) == block) {
+        done++;
+        continue;
+      }
+      if (f.says.isEmpty) throw StateError('$n kept ${f.mode}, ${f.macs.length} on the list');
+      // Nobody can join a radio that is off, and its list cannot change.
+      final radio = await _page(_wifiPage(n.startsWith('wl1') ? 1 : 0));
+      if (PageScript.variable(radio, 'enbl_radio') != '0') throw StateError('$n: ${f.says}');
+      refused.add('$n: ${f.says}');
+    }
+    if (done == 0) throw StateError(refused.join(' / '));
+    return CommandResult.confirmed;
+  }
+
   @override
   Future<CommandResult> setDeviceBlocked(String mac, bool block) async {
     mac = normalizeMac(mac);
     var sent = false;
+    _problem = '';
     try {
       return await _alone(() async {
+        // Makes sure of the session, which also tells how we got in.
+        await _page('/wlmacflt.cmd?action=viewAll');
+        if (_viaBrowser) return await _blockOnPage(mac, block);
         final before = await _filters();
         // In "allow" mode the list is the only devices let in: adding or
         // removing there does the opposite. A switched-off list that already
@@ -629,7 +669,8 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
         }
         return CommandResult.confirmed;
       }, first: true);
-    } catch (_) {
+    } catch (e) {
+      _problem = '$e'.replaceFirst('Bad state: ', '');
       return sent ? CommandResult.sent : CommandResult.failed;
     }
   }

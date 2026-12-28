@@ -6,6 +6,8 @@ import '../theme/app_theme.dart';
 import '../widgets/ui.dart';
 
 String _gb(double v) => v >= 100 ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
+String _mb(int bytes) => bytes >= UsagePlan.gb ? '${_gb(bytes / UsagePlan.gb)} GB' : '${(bytes / 1000000).round()} MB';
+String _time(DateTime d) => '\u2066${d.day}/${d.month} ${d.hour}:${'${d.minute}'.padLeft(2, '0')}\u2069';
 String _date(DateTime d) => '\u2066${d.day}/${d.month}/${d.year}\u2069';
 
 /// How much of the internet package is gone, counted by the router.
@@ -75,6 +77,15 @@ class UsagePanel extends StatelessWidget {
             ),
           ]),
         FactRow(label: t('التجديد', 'Renews'), value: _date(plan.renews)),
+        if (plan.since case final since?) ...[
+          FactRow(
+              label: t('العدّاد زاد من ${_time(since)}', 'Counted since ${_time(since)}'),
+              value: '↓${_mb(plan.down)}  ↑${_mb(plan.up)}'),
+          Text(
+              t('بيعدّ البيت كله من \u2066${plan.last?.line ?? ''}\u2069، ومعاه قياس السرعة وتحديثات الأجهزة في الخلفية. قياس السرعة لوحده بياخد مئات الميجات على خط سريع.',
+                  'Counts the whole house on ${plan.last?.line ?? ''}, speed tests and background updates included. One speed test takes hundreds of MB on a fast line.'),
+              style: context.text.bodySmall),
+        ],
         if (state.usageProblem.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(t('مقدرتش أقرا العدّاد من الراوتر، فالرقم واقف.', 'The router counter could not be read, so this number stands still.'),
