@@ -230,5 +230,5 @@ class Notice extends StatelessWidget {
 void toast(BuildContext context, String message, {SnackBarAction? action}) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(message), action: action));
+    ..showSnackBar(SnackBar(content: Text(message), action: action, duration: Duration(seconds: message.length > 90 ? 12 : 4)));
 }

@@ -802,12 +802,22 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<CommandResult> setBlocked(ConnectedDevice device, bool block, {String by = 'user'}) async {
+  /// Names of devices sitting on a switched-off block list in the router.
+  List<String> get oldBlocks => switch (_driver) {
+        final OldBlockList d => [
+            for (final mac in d.oldBlocks)
+              _devices.where((e) => e.mac == mac).map(nameOf).firstOrNull ?? '\u2066$mac\u2069'
+          ],
+        _ => const [],
+      };
+
+  Future<CommandResult> setBlocked(ConnectedDevice device, bool block, {String by = 'user', bool dropOld = false}) async {
     final driver = _driver;
     if (driver == null || !device.hasRealMac) return CommandResult.failed;
     final gen = _generation;
     if (!await _loggedIn()) return CommandResult.failed;
     final id = activeProfile!.id;
+    if (driver case final OldBlockList d) d.dropOldBlocks = dropOld;
     final result = await driver.setDeviceBlocked(device.mac, block);
     if (!result.accepted || gen != _generation) return result;
     if (block) {

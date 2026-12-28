@@ -209,20 +209,21 @@ class FakeBrowser implements RouterBrowser {
 
   final lists = <String, Set<String>>{'wl0': {}, 'wl0_1': {}, 'wl1': {}};
   String radioOffSays = '';
+  Set<String> old = {};
 
   @override
-  Future<FilterState> filter({String? network, String? mac, bool block = false}) async {
-    final n = network ?? 'wl0';
-    if (mac != null && refuse != null) throw StateError(refuse!);
-    if (mac != null && n != 'wl1') block ? lists[n]!.add(mac) : lists[n]!.remove(mac);
-    if (mac != null && n == 'wl1' && radioOffSays.isEmpty) block ? lists[n]!.add(mac) : lists[n]!.remove(mac);
-    return (
-      networks: lists.keys.toList(),
-      network: n,
-      mode: lists[n]!.isEmpty ? 'disabled' : 'deny',
-      macs: lists[n]!,
-      says: n == 'wl1' ? radioOffSays : '',
-    );
+  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false}) async {
+    if (refuse case final why?) {
+      if (why.contains('signed out')) refuse = null;
+      throw StateError(why);
+    }
+    if (old.isNotEmpty && !dropOld) return (done: <String>[], refused: <String, String>{}, old: old, trace: 'old list');
+    final off = radioOffSays.isEmpty ? <String>[] : ['wl1'];
+    final on = lists.keys.where((n) => !skip.contains(n) && !off.contains(n)).toList();
+    for (final n in on) {
+      block ? lists[n]!.add(mac) : lists[n]!.remove(mac);
+    }
+    return (done: on, refused: {for (final n in off) n: radioOffSays}, old: <String>{}, trace: '');
   }
 
   @override
@@ -398,8 +399,18 @@ void main() {
     page.radioOffSays = 'cannot be changed now';
     expect(await driver.setDeviceBlocked(mac, true), CommandResult.failed);
     expect(driver.problem, 'wl1: cannot be changed now');
-    page.refuse = 'add: signed out';
+    page.radioOffSays = '';
+    // A session that ended is opened again without bothering anyone.
+    page.refuse = 'signed out';
+    expect(await driver.setDeviceBlocked(mac, true), CommandResult.confirmed);
+    page.old = {'5A:00:00:00:00:01'};
     expect(await driver.setDeviceBlocked(mac, true), CommandResult.failed);
-    expect(driver.problem, 'add: signed out');
+    expect(driver.oldBlocks, {'5A:00:00:00:00:01'});
+    driver.dropOldBlocks = true;
+    expect(await driver.setDeviceBlocked(mac, true), CommandResult.confirmed);
+    expect(driver.oldBlocks, isEmpty);
+    page.refuse = 'wl0 on: disabled/0';
+    expect(await driver.setDeviceBlocked(mac, true), CommandResult.failed);
+    expect(driver.problem, 'wl0 on: disabled/0');
   });
 }

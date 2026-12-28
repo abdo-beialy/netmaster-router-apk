@@ -26,8 +26,27 @@ String commandMessage(AppState state, CommandResult r, {required String done}) =
 Future<void> toggleInternet(BuildContext context, AppState state, ConnectedDevice d) async {
   final block = !d.isBlocked;
   final name = state.nameOf(d);
-  final r = await state.setBlocked(d, block);
+  var r = await state.setBlocked(d, block);
   if (!context.mounted) return;
+  final old = r == CommandResult.failed && block ? state.oldBlocks : const <String>[];
+  if (old.isNotEmpty) {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(state.t('نشيل القديم ونكمّل؟', 'Remove the old ones and go on?')),
+        content: Text(state.t(
+            'قايمة الوقف في الراوتر مقفولة، وعليها من قبل كده: ${old.join('، ')}. لو شغّلناها كده هيتوقفوا هم كمان. نشيلهم ونوقف $name بس؟',
+            'The block list in the router is off and still has: ${old.join(', ')}. Switching it on would block them too. Remove them and block only $name?')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(state.t('إلغاء', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(state.t('شيلهم وكمّل', 'Remove and go on'))),
+        ],
+      ),
+    );
+    if (yes != true || !context.mounted) return;
+    r = await state.setBlocked(d, block, dropOld: true);
+    if (!context.mounted) return;
+  }
   toast(
       context,
       commandMessage(state, r,

@@ -160,9 +160,18 @@ typedef PageField = ({String name, String value, bool secret});
 typedef PageControl = ({String name, String type, String value, bool on});
 typedef RouterPage = ({Map<String, String> vars, String text, List<PageControl> controls});
 
-/// The block list of one network, as its page shows it. [says] is what the
-/// page answered when it refused.
-typedef FilterState = ({List<String> networks, String network, String mode, Set<String> macs, String says});
+/// What pressing the block page's buttons led to: the networks where it holds,
+/// those that refused and why, and devices found on a list that is off.
+typedef FilterResult = ({List<String> done, Map<String, String> refused, Set<String> old, String trace});
+
+/// A router whose block list can be off and still hold devices from before.
+abstract interface class OldBlockList {
+  /// Found at the last refused block. Switching the list on would cut them off.
+  Set<String> get oldBlocks;
+
+  /// Takes them off the list at the next block.
+  set dropOldBlocks(bool drop);
+}
 
 /// The router's own web page, used as the way in.
 abstract class RouterBrowser {
@@ -176,15 +185,15 @@ abstract class RouterBrowser {
   /// it refuses.
   Future<void> fill(String path, List<PageField> fields, {String? network});
 
-  /// Reads the block list of [network] and, with [mac], changes it.
-  Future<FilterState> filter({String? network, String? mac, bool block});
+  /// Puts [mac] on the block list of every network but [skip], or takes it off.
+  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip, bool dropOld});
   void close();
 }
 
 /// DZS ZNID fiber routers, written from the real pages of the
 /// ZNID-GPON-2428B1 that STC installs. It allows one session at a time, so
 /// requests run one by one and the session is given back when idle.
-class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, TrafficCounter {
+class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBlockList, TrafficCounter {
   final RouterHttpClient _http = RouterHttpClient();
   String _scheme = 'https';
   String? _digest;
@@ -593,29 +602,34 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
     }
   }
 
+  @override
+  Set<String> oldBlocks = {};
+  @override
+  bool dropOldBlocks = false;
+
   /// Presses the block page's own buttons on every network that is on.
   Future<CommandResult> _blockOnPage(String mac, bool block) async {
-    const list = '/wlmacflt.cmd?action=viewAll';
+    final drop = dropOldBlocks;
+    dropOldBlocks = false;
+    oldBlocks = {};
     final guests = await _guestsNow();
-    await _page(list);
-    final all = (await _browser!.filter()).networks;
-    if (all.isEmpty) throw StateError('no networks on the block page');
-    var done = 0;
-    final refused = <String>[];
-    for (final n in all.where((n) => !n.contains('_') || guests.contains(n))) {
-      await _pageAgain(list);
-      final f = await _browser!.filter(network: n, mac: mac, block: block);
-      if ((f.mode == 'deny' && f.macs.contains(mac)) == block) {
-        done++;
-        continue;
-      }
-      if (f.says.isEmpty) throw StateError('$n kept ${f.mode}, ${f.macs.length} on the list');
+    final skip = [for (final r in [0, 1]) for (final g in [1, 2, 3]) 'wl${r}_$g'].where((n) => !guests.contains(n));
+    FilterResult r;
+    try {
+      r = await _browser!.filter(mac, block, skip: skip, dropOld: drop);
+    } on StateError catch (e) {
+      if (!e.message.contains('signed out')) rethrow;
+      _signedIn = false;
+      await _page('/wlmacflt.cmd?action=viewAll');
+      r = await _browser!.filter(mac, block, skip: skip, dropOld: drop);
+    }
+    oldBlocks = r.old;
+    for (final MapEntry(key: n, value: says) in r.refused.entries) {
       // Nobody can join a radio that is off, and its list cannot change.
       final radio = await _page(_wifiPage(n.startsWith('wl1') ? 1 : 0));
-      if (PageScript.variable(radio, 'enbl_radio') != '0') throw StateError('$n: ${f.says}');
-      refused.add('$n: ${f.says}');
+      if (PageScript.variable(radio, 'enbl_radio') != '0') throw StateError('$n: $says');
     }
-    if (done == 0) throw StateError(refused.join(' / '));
+    if (r.done.isEmpty) throw StateError(r.trace);
     return CommandResult.confirmed;
   }
 
@@ -626,8 +640,8 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, Traffic
     _problem = '';
     try {
       return await _alone(() async {
-        // Makes sure of the session, which also tells how we got in.
-        await _page('/wlmacflt.cmd?action=viewAll');
+        // The way in is known only after signing in.
+        if (!_signedIn) await _page('/wlmacflt.cmd?action=viewAll');
         if (_viaBrowser) return await _blockOnPage(mac, block);
         final before = await _filters();
         // In "allow" mode the list is the only devices let in: adding or

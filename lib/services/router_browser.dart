@@ -146,111 +146,182 @@ class RouterWebBrowser implements RouterBrowser {
       setTimeout(() => f.remove(), fields ? 15000 : 0);
     }''';
 
-  /// Works the block list the way a person does: picks the network, types the
-  /// MAC, presses the page's own buttons, then opens the page again and reads
-  /// what the router kept. Without [mac] it only reads.
-  static String useFilter(String? network, String? mac, bool block) => '''
-    const network = ${jsonEncode(network)}, mac = ${jsonEncode(mac)}, block = $block;
+  /// Works the block list the way a person does, on every network but [skip]:
+  /// types the MAC and presses the page's own buttons. The router forgets the
+  /// list's on/off choice unless something is saved after it, so the list is
+  /// switched on before the MAC is added, and then read again.
+  static String useFilter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false}) => '''
+    const mac = ${jsonEncode(mac)}, block = $block, skip = ${jsonEncode([...skip])}, dropOld = $dropOld;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const f = document.createElement('iframe');
-    let loads = 0, said = '', step = 'open';
+    let loads = 0, said = '', trace = [];
     f.onload = () => { loads++; };
     f.style.cssText = 'position:absolute;left:-3000px;width:1000px;height:1000px';
     document.documentElement.appendChild(f);
+    const pick = () => { try { return f.contentWindow.document.querySelector('select[name=wlSsidIdx]'); } catch (e) { return null; } };
+    // A page that says wlRefresh 1 is about to load itself once more.
     const settled = async (from, limit) => {
       const end = Date.now() + limit;
-      while (loads <= from) { if (Date.now() > end) return false; await sleep(100); }
-      for (let n = -1; n !== loads;) { n = loads; await sleep(600); }
+      while (loads <= from) { if (Date.now() > end) return false; await sleep(50); }
+      for (let seen = loads, since = Date.now(); Date.now() < end;) {
+        await sleep(100);
+        if (loads !== seen) { seen = loads; since = Date.now(); }
+        const quiet = Date.now() - since;
+        let again = false;
+        try { again = String(f.contentWindow.wlRefresh) === '1'; } catch (e) {}
+        if (quiet > (again ? 4000 : pick() ? 200 : 700)) break;
+      }
       return true;
     };
-    const pick = () => { try { return f.contentWindow.document.querySelector('select[name=wlSsidIdx]'); } catch (e) { return null; } };
     const page = () => {
       const w = f.contentWindow;
       w.alert = (m) => { said = String(m); };
       w.confirm = () => true;
+      w.onerror = (m) => { said = 'script: ' + m; };
       return w;
     };
     // Wi-Fi may drop for a moment after a change, so this keeps trying.
     const open = async () => {
-      for (let tries = 0; tries < 5; tries++) {
-        let from = loads;
+      for (let tries = 0; tries < 8; tries++) {
+        const from = loads;
         f.src = '/wlmacflt.cmd?action=viewAll';
         await settled(from, 6000);
-        let s = pick();
-        if (!s) {
-          let t = '';
-          try { t = f.contentWindow.document.documentElement.outerHTML; } catch (e) {}
-          if (/stcLoggedOff|stcButtonsOff|activatesession/i.test(t)) throw 'signed out';
-          await sleep(1500);
-          continue;
-        }
-        if (!network || s.value === network) return;
-        if (![...s.options].some((o) => o.value === network)) throw network + ' is not on the page';
-        from = loads;
-        s.value = network;
-        page().pageRefresh();
-        await settled(from, 6000);
-        s = pick();
-        if (s && s.value === network) return;
+        if (pick()) return;
+        let t = '';
+        try { t = f.contentWindow.document.documentElement.outerHTML; } catch (e) {}
+        if (/stcLoggedOff|stcButtonsOff|activatesession/i.test(t)) throw 'signed out';
+        await sleep(1000);
       }
       throw 'the block page did not open';
     };
-    const press = async (go) => { const from = loads; go(page()); if (!said) await settled(from, 8000); };
+    const go = async (n) => {
+      for (let tries = 0; tries < 4; tries++) {
+        const s = pick();
+        if (!s) { await open(); continue; }
+        if (s.value === n) return;
+        const from = loads;
+        s.value = n;
+        page().pageRefresh();
+        await settled(from, 6000);
+      }
+      throw n + ' did not open';
+    };
+    const find = (t) => (t.match(/([0-9a-f]{2}[:-]){5}[0-9a-f]{2}/gi) || []).map((m) => m.toUpperCase().replace(/-/g, ':'));
+    const owner = (e) => find(e.value + ' ' + (e.closest('tr') || e).textContent);
     const read = () => {
       const w = page(), d = w.document;
       const modes = [...String(w.modeClick).matchAll(/wlFltMacMode=(\\w+)/g)].map((m) => m[1].toLowerCase());
       const names = modes.length === 3 ? modes : ['disabled', 'allow', 'deny'];
       const radios = [...d.querySelectorAll('input[name=wlFltMacMode]')];
-      const find = (t) => (t.match(/([0-9a-f]{2}[:-]){5}[0-9a-f]{2}/gi) || []).map((m) => m.toUpperCase().replace(/-/g, ':'));
       const ticks = [...d.querySelectorAll('input[name=rml]')];
       const table = d.getElementById('macfilter');
-      const macs = [...ticks.flatMap((e) => find(e.value + ' ' + (e.closest('tr') || e).textContent)), ...find(table ? table.textContent : '')];
-      return { mode: names[radios.findIndex((r) => r.checked)] || 'unknown', deny: radios[names.indexOf('deny')], ticks, find, macs: [...new Set(macs)] };
+      const macs = [...new Set([...ticks.flatMap(owner), ...find(table ? table.textContent : '')])];
+      const mode = names[radios.findIndex((r) => r.checked)] || 'unknown';
+      return { mode, deny: radios[names.findIndex((m) => m.startsWith('deny'))], ticks, macs, others: macs.filter((m) => m !== mac) };
     };
+    const press = async (n, step, act) => {
+      const from = loads;
+      said = '';
+      act(page());
+      const came = said ? true : await settled(from, 8000);
+      if (!said) await go(n);
+      const now = read();
+      trace.push(n + ' ' + step + (came ? '' : ' (no answer)') + ': ' + (said || now.mode + '/' + now.macs.length));
+      return now;
+    };
+    const remove = (n, gone) => press(n, 'remove', (w) => {
+      for (const e of read().ticks) e.checked = owner(e).some((m) => gone.includes(m));
+      w.removeClick(w.document.forms[0].rml);
+    });
+    const add = (n) => press(n, 'add', (w) => {
+      w.document.querySelector('input[name=wlFltMacAddr]').value = mac;
+      w.addClick();
+    });
+    const right = (now) => (now.mode === 'deny' && now.macs.includes(mac)) === block;
     try {
       await open();
-      if (mac) {
-        let now = read();
-        if (now.mode === 'allow') throw 'the list is set to let in only the devices on it';
-        if (block && now.mode !== 'deny' && now.macs.some((m) => m !== mac)) throw 'an old list with other devices is switched off';
-        if (now.macs.includes(mac) !== block) {
-          step = block ? 'add' : 'remove';
-          await press((w) => {
-            if (block) {
-              w.document.querySelector('input[name=wlFltMacAddr]').value = mac;
-              w.addClick();
-            } else {
-              for (const e of now.ticks) e.checked = now.find(e.value + ' ' + (e.closest('tr') || e).textContent).includes(mac);
-              const form = w.document.forms[0];
-              w.removeClick(form.rml);
-            }
-          });
-          if (!said) { await open(); now = read(); }
+      const names = [...pick().options].map((o) => o.value).filter((n) => !skip.includes(n));
+      const refused = {}, check = [], old = new Set();
+      // Look before touching anything.
+      if (block && !dropOld) {
+        for (const n of names) {
+          await go(n);
+          const now = read();
+          if (now.mode === 'allow') throw n + ' is set to let in only the devices on its list';
+          if (now.mode !== 'deny') now.others.forEach((m) => old.add(m));
+          else break;
         }
-        if (!said && block && now.mode !== 'deny' && now.macs.includes(mac)) {
-          step = 'switch on';
-          await press(() => now.deny.click());
-          if (!said) { await open(); now = read(); }
+        if (old.size) return { done: [], refused, old: [...old], trace: 'a switched-off list has other devices' };
+      }
+      for (const n of names) {
+        await go(n);
+        let now = read();
+        if (now.mode === 'allow') throw n + ' is set to let in only the devices on its list';
+        const had = now.macs.includes(mac);
+        said = '';
+        if (block && now.mode !== 'deny') {
+          if (now.others.length) {
+            if (!dropOld) return { done: [], refused, old: now.others, trace: 'a switched-off list has other devices' };
+            now = await remove(n, now.others);
+          }
+          if (!said) { now = await press(n, 'on', () => read().deny.click()); check.push([n, had]); }
+        }
+        if (!said && now.macs.includes(mac) !== block) now = block ? await add(n) : await remove(n, [mac]);
+        if (said) refused[n] = said;
+        else if (!right(now) && !check.some((c) => c[0] === n)) check.push([n, had]);
+      }
+      if (check.length) {
+        await open();
+        for (const [n] of check) {
+          if (refused[n]) continue;
+          await go(n);
+          let now = read();
+          trace.push(n + ' kept: ' + now.mode + '/' + now.macs.length);
+          if (block && now.mode !== 'deny' && !now.others.length) {
+            // Same press, saved for good the way the page saves a new MAC.
+            now = await press(n, 'on+save', (w) => {
+              const deny = read().deny, was = w.modeClick;
+              const code = String(was);
+              if (!code.includes('wlSyncNvram')) w.eval('modeClick = ' + code.replace(/(loc\\s*\\+=\\s*['"]&sessionKey)/, "loc += '&wlSyncNvram=1'; \$1"));
+              deny.click();
+            });
+            await open();
+            await go(n);
+            now = read();
+          }
+          if (block && !now.macs.includes(mac)) { now = await add(n); }
+          trace.push(n + ' end: ' + now.mode + '/' + now.macs.length);
         }
       }
-      const { mode, macs } = read();
-      const s = pick();
-      return { networks: [...s.options].map((o) => o.value), network: s.value, mode, macs, says: said };
+      const done = [], names2 = names.filter((n) => !refused[n]);
+      let failed = false;
+      for (const n of names2) {
+        if (check.some((c) => c[0] === n)) { await go(n); if (!right(read())) { failed = true; continue; } }
+        done.push(n);
+      }
+      // Leave no name behind on a list that did not switch on.
+      if (failed && block) {
+        for (const [n, had] of check) {
+          await go(n);
+          const now = read();
+          if (now.mode !== 'deny' && now.macs.includes(mac)) await remove(n, [mac]);
+        }
+      }
+      return { done: failed ? [] : done, refused, old: [], trace: trace.join('\\n') };
     } catch (e) {
-      throw step + ': ' + e;
+      throw [...trace, e].join('\\n');
     } finally {
       setTimeout(() => f.remove(), 0);
     }''';
 
   @override
-  Future<FilterState> filter({String? network, String? mac, bool block = false}) async {
-    final v = await _ask(useFilter(network, mac, block), const Duration(seconds: 60)) as Map;
+  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false}) async {
+    final v = await _ask(useFilter(mac, block, skip: skip, dropOld: dropOld), const Duration(seconds: 100)) as Map;
     return (
-      networks: [for (final n in v['networks'] as List) '$n'],
-      network: '${v['network']}',
-      mode: '${v['mode']}',
-      macs: {for (final m in v['macs'] as List) '$m'},
-      says: '${v['says']}',
+      done: [for (final n in v['done'] as List) '$n'],
+      refused: {for (final e in (v['refused'] as Map).entries) '${e.key}': '${e.value}'},
+      old: {for (final m in v['old'] as List) '$m'},
+      trace: '${v['trace']}',
     );
   }
 
