@@ -150,8 +150,8 @@ class RouterWebBrowser implements RouterBrowser {
   /// types the MAC and presses the page's own buttons. The router forgets the
   /// list's on/off choice unless something is saved after it, so the list is
   /// switched on before the MAC is added, and then read again.
-  static String useFilter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false, bool ready = false}) => '''
-    const mac = ${jsonEncode(mac)}, block = $block, skip = ${jsonEncode([...skip])}, dropOld = $dropOld, ready = $ready;
+  static String useFilter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false, bool ready = false, String first = 'wl0'}) => '''
+    const mac = ${jsonEncode(mac)}, block = $block, skip = ${jsonEncode([...skip])}, dropOld = $dropOld, ready = $ready, first = ${jsonEncode(first)};
     const f = document.createElement('iframe');
     let seen = null, said = '', trace = [], clock = Date.now();
     window.nbTrace = trace;
@@ -256,10 +256,12 @@ class RouterWebBrowser implements RouterBrowser {
     try {
       await open();
       const names = [...pick().options].map((o) => o.value).filter((n) => !skip.includes(n));
+      const order = [...names.filter((n) => n.startsWith(first)), ...names.filter((n) => !n.startsWith(first))];
       const refused = {}, check = [], old = new Set();
       // Look before touching anything.
       if (block && !dropOld && !ready) {
-        for (const n of names) {
+        // Ends on the network to change first.
+        for (const n of [...order].reverse()) {
           await go(n);
           const now = read();
           if (now.mode === 'allow') throw n + ' is set to let in only the devices on its list';
@@ -267,8 +269,7 @@ class RouterWebBrowser implements RouterBrowser {
         }
         if (old.size) return { done: [], refused, old: [...old], trace: 'a switched-off list has other devices' };
       }
-      // The last network looked at is still open, so it goes first.
-      for (const n of block && !ready ? [...names].reverse() : names) {
+      for (const n of order) {
         await go(n);
         let now = read();
         if (now.mode === 'allow') throw n + ' is set to let in only the devices on its list';
@@ -334,10 +335,10 @@ class RouterWebBrowser implements RouterBrowser {
 
   @override
   Future<FilterResult> filter(String mac, bool block,
-      {Iterable<String> skip = const [], bool dropOld = false, bool ready = false}) async {
+      {Iterable<String> skip = const [], bool dropOld = false, bool ready = false, String first = 'wl0'}) async {
     final Map v;
     try {
-      v = await _ask(useFilter(mac, block, skip: skip, dropOld: dropOld, ready: ready), const Duration(seconds: 75)) as Map;
+      v = await _ask(useFilter(mac, block, skip: skip, dropOld: dropOld, ready: ready, first: first), const Duration(seconds: 75)) as Map;
     } on TimeoutException {
       Object? reached;
       try {

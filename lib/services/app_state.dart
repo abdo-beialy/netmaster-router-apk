@@ -12,6 +12,7 @@ import '../models/router_models.dart';
 import 'device_naming.dart';
 import 'dzs_driver.dart';
 import 'house_dns.dart';
+import 'router_work.dart';
 import 'oui_lookup.dart';
 import 'router_driver.dart';
 import 'schedule_alarm.dart';
@@ -153,6 +154,10 @@ class AppState extends ChangeNotifier {
 
   /// Blocks (true) and releases (false) the router is still working on.
   final pendingBlocks = <String, bool>{};
+
+  /// What the router says about blocking in its firewall, which would be
+  /// quicker than its Wi-Fi list. Only reads.
+  Future<String> Function()? get readFirewallHelp => switch (_driver) { DzsZnidFtthDriver d => d.fetchFirewallHelp, _ => null };
 
   /// Every step of the last block and its time.
   String get blockTimes => switch (_driver) { DzsZnidFtthDriver d => d.blockTimes, _ => '' };
@@ -841,12 +846,23 @@ class AppState extends ChangeNotifier {
     final clock = Stopwatch()..start();
     pendingBlocks[device.mac] = block;
     notifyListeners();
-    final CommandResult result;
+    final name = nameOf(device);
+    RouterWork.start(block ? t('الراوتر بيوقف $name', 'Blocking $name') : t('الراوتر بيرجّع $name', 'Releasing $name'));
+    var result = CommandResult.failed;
     try {
       result = await driver.setDeviceBlocked(device.mac, block);
     } finally {
       pendingBlocks.remove(device.mac);
       blockSeconds = clock.elapsed.inSeconds;
+      if (pendingBlocks.isEmpty) {
+        RouterWork.stop(!_away
+            ? ''
+            : !result.accepted
+                ? t('الراوتر منفذش الأمر على $name', 'The router did not apply it to $name')
+                : block
+                    ? t('النت اتوقف عن $name', 'Internet is off for $name')
+                    : t('النت رجع لـ $name', 'Internet is back for $name'));
+      }
       notifyListeners();
     }
     if (!result.accepted || gen != _generation) return result;
@@ -1067,6 +1083,7 @@ class AppState extends ChangeNotifier {
   /// would lock everyone out of a router that allows only one.
   /// A quick look at another app keeps it.
   void onPaused({Duration after = const Duration(seconds: 2)}) {
+    _away = true;
     _retry?.cancel();
     _leave?.cancel();
     _leave = Timer(after, () async {
@@ -1078,11 +1095,13 @@ class AppState extends ChangeNotifier {
   }
 
   Timer? _leave;
+  bool _away = false;
 
   /// Leaving stopped a refresh halfway.
   bool _cutShort = false;
 
   Future<void> onResumed() async {
+    _away = false;
     _leave?.cancel();
     if (!_ready || activeProfile == null) return;
     await _reloadBlocks();

@@ -212,7 +212,7 @@ class FakeBrowser implements RouterBrowser {
   Set<String> old = {};
 
   @override
-  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false, bool ready = false}) async {
+  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip = const [], bool dropOld = false, bool ready = false, String first = 'wl0'}) async {
     if (refuse case final why?) {
       if (why.contains('signed out')) refuse = null;
       throw StateError(why);
@@ -428,5 +428,13 @@ void main() {
     expect((await Future.wait(reads)).skip(1), everyElement(isFalse));
     expect((znid.session, znid.logins), (null, logins));
     other.dispose();
+  });
+
+  test('the firewall help keeps the words and hides keys and MACs', () {
+    final text = DzsZnidFtthDriver.readable('''<script>var sessionKey='123'; var accessListAll = '@br0|LAN|Disable|#';
+if ( 'x' == 'y' ) alert('no');</script><td>BlackList blocks&nbsp;5a:00:00:00:00:09 mask ff:ff:ff:00:00:00</td><option value=a>TCP''');
+    expect(text, contains('accessListAll = @br0|LAN|Disable|#'));
+    expect(text, contains('BlackList blocks 5a:..:09 mask ff:ff:ff:00:00:00 | TCP'));
+    expect(text, isNot(contains('123')));
   });
 }

@@ -190,7 +190,7 @@ abstract class RouterBrowser {
   Future<void> fill(String path, List<PageField> fields, {String? network});
 
   /// Puts [mac] on the block list of every network but [skip], or takes it off.
-  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip, bool dropOld, bool ready});
+  Future<FilterResult> filter(String mac, bool block, {Iterable<String> skip, bool dropOld, bool ready, String first});
   void close();
 }
 
@@ -498,6 +498,7 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
 
         final on24 = await macs('/wlstationlist.cmd?view=0&curRadio=0');
         final on5 = await macs('/wlstationlist.cmd?view=1&curRadio=1');
+        if (on5.isNotEmpty) _seenOn5 = on5;
         final stations = answered == 2;
         final seen = await macs('/arpview.cmd');
         // The address table remembers a phone for a while after it has left
@@ -585,6 +586,7 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
       return await _alone(() async {
         final all = await _filters();
         if (all.any((f) => f.mode == null || f.mode == 'allow')) return null;
+        _listsOn = all.every((f) => f.mode == 'deny');
         return {for (final f in all) ..._denied(f)};
       });
     } catch (_) {
@@ -620,6 +622,10 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
   @override
   bool dropOldBlocks = false;
 
+  /// Who was last seen on 5 GHz; their list is changed first, so the block
+  /// is felt before the rest is done.
+  Set<String> _seenOn5 = {};
+
   /// Both lists were seen on, so there is nothing to look at first.
   bool _listsOn = false;
 
@@ -637,12 +643,12 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
     blockTimes += 'networks ${clock.elapsed.inSeconds}s';
     FilterResult r;
     try {
-      r = await _browser!.filter(mac, block, skip: skip, dropOld: drop, ready: _listsOn);
+      r = await _browser!.filter(mac, block, skip: skip, dropOld: drop, ready: _listsOn, first: _seenOn5.contains(mac) ? 'wl1' : 'wl0');
     } on StateError catch (e) {
       if (!e.message.contains('signed out')) rethrow;
       _signedIn = false;
       await _page('/wlmacflt.cmd?action=viewAll');
-      r = await _browser!.filter(mac, block, skip: skip, dropOld: drop);
+      r = await _browser!.filter(mac, block, skip: skip, dropOld: drop, first: _seenOn5.contains(mac) ? 'wl1' : 'wl0');
     }
     oldBlocks = r.old;
     blockTimes += '\n${r.trace}';
@@ -927,6 +933,46 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
           await _pageAgain(_wifiPage(0));
         } catch (_) {}
       });
+
+  // ---- firewall help ----
+
+  /// The router's own words about its firewall lists, and how they are set
+  /// now. Nothing is changed; the middle of every MAC is left out.
+  Future<String> fetchFirewallHelp() => _alone(() async {
+        final out = StringBuffer();
+        for (final path in [
+          '/help/zhnFwAccessList.html', '/help/zhnFwAccessRules.html', '/help/zhnFWGlobal.html', //
+          '/zhnfwglobal.html', '/zhnfwaccesslist.html', '/zhnfwaccessrules.html',
+        ]) {
+          out.writeln('=== $path');
+          try {
+            out.writeln(readable(await _page(path)));
+          } catch (e) {
+            out.writeln('$e');
+          }
+        }
+        return '$out';
+      }, first: true);
+
+  static String readable(String page) {
+    final set = [
+      for (final m in RegExp(r'''\bvar\s+(\w+)\s*=\s*'([^'\n]{1,1500})'\s*;''').allMatches(page))
+        if (!RegExp('key|pass|psk|session', caseSensitive: false).hasMatch(m[1]!)) '${m[1]} = ${m[2]}',
+    ];
+    final checks = [
+      for (final m in RegExp(r'''if\s*\(\s*'\w*'\s*[=!]=\s*'\w*'\s*\)[^\n]{0,80}''').allMatches(page)) m[0]!,
+    ];
+    final text = unescapeXml(page
+            .replaceAll(RegExp(r'<(script|style)[\s\S]*?</\1>', caseSensitive: false), ' ')
+            .replaceAll(RegExp('<option[^>]*>', caseSensitive: false), ' | ')
+            .replaceAll(RegExp('<[^>]*>'), ' '))
+        .replaceAll(RegExp(r'&nbsp;?|\s+'), ' ')
+        .trim();
+    return [...set, ...checks, text.length > 5000 ? text.substring(0, 5000) : text]
+        .join('\n')
+        .replaceAllMapped(RegExp(r'([0-9a-f]{2}):(?:[0-9a-f]{2}:){4}([0-9a-f]{2})', caseSensitive: false),
+            (m) => {'00', 'ff'}.contains(m[1]!.toLowerCase()) ? m[0]! : '${m[1]}:..:${m[2]}');
+  }
 
   // ---- usage ----
 
