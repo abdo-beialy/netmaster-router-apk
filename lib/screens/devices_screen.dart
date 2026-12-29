@@ -236,7 +236,7 @@ class _DeviceRowState extends State<_DeviceRow> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis)),
                 if (state.isUnknown(d)) ...[const SizedBox(width: 8), StatusTag(t('جديد', 'New'), c.accent)],
-                if (d.isBlocked) ...[const SizedBox(width: 8), StatusTag(t('موقوف', 'Blocked'), c.danger)],
+                if (d.isBlocked) ...[const SizedBox(width: 8), StatusTag(state.isPartlyBlocked(d) ? t('شبكة واحدة بس', 'One network only') : t('موقوف', 'Blocked'), c.danger)],
                 if (state.isMyTwin(d)) ...[const SizedBox(width: 8), StatusTag(t('غالباً موبايلك', 'Likely this phone'), c.ok)],
                 if (state.isMyPhone(d)) ...[const SizedBox(width: 8), StatusTag(t('موبايلك', 'This phone'), c.ok)],
               ]),

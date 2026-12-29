@@ -437,4 +437,11 @@ if ( 'x' == 'y' ) alert('no');</script><td>BlackList blocks&nbsp;5a:00:00:00:00:
     expect(text, contains('BlackList blocks 5a:..:09 mask ff:ff:ff:00:00:00 | TCP'));
     expect(text, isNot(contains('123')));
   });
+
+  test('the sample MAC on the block page is not a device', () {
+    final f = MacFilterPage.parse('''<script>if ( 'deny' == 'disabled' ) wlFltMacMode[0].checked = true;</script>
+<tr><td><input name=wlFltMacAddr></td><td>format: AA:BB:CC:DD:EE:FF</td></tr>
+<tr><td>5A:00:00:00:00:09</td><td><input type=checkbox name=rml value='5A:00:00:00:00:09'></td></tr>''')!;
+    expect(f.macs, {'5A:00:00:00:00:09'});
+  });
 }

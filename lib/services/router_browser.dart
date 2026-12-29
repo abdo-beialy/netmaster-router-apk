@@ -244,7 +244,15 @@ class RouterWebBrowser implements RouterBrowser {
       trace.push(n + ' ' + step + (came ? '' : ' (no answer)') + ': ' + (said || now.mode + '/' + now.macs.length) + lap());
       return now;
     };
-    const remove = (n, gone) => press(n, 'remove', (w) => {
+    // Adds to the page's own command the "save for good" its add button sends.
+    const saving = (w, name) => {
+      const code = String(w[name]), key = /(\\w+)(\\s*\\+=\\s*['"]&sessionKey)/;
+      if (code.includes('wlSyncNvram')) return;
+      if (key.test(code)) w.eval(name + ' = ' + code.replace(key, "\$1 += '&wlSyncNvram=1'; \$1\$2"));
+      else trace.push(name + ' has no place to ask for saving');
+    };
+    const remove = (n, gone, plain) => press(n, plain ? 'remove again' : 'remove', (w) => {
+      if (!plain) saving(w, 'removeClick');
       for (const e of read().ticks) e.checked = owner(e).some((m) => gone.includes(m));
       w.removeClick(w.document.forms[0].rml);
     });
@@ -282,10 +290,15 @@ class RouterWebBrowser implements RouterBrowser {
           }
           if (!said) { now = await press(n, 'on', () => read().deny.click()); check.push([n, had]); }
         }
-        if (!said && now.macs.includes(mac) !== block) now = block ? await add(n) : await remove(n, [mac]);
+        if (!said && now.macs.includes(mac) !== block) {
+          now = block ? await add(n) : await remove(n, [mac]);
+          // Each network has its own list, and what the page shows right after
+          // a change is not always what the router keeps.
+          if (!check.some((c) => c[0] === n)) check.push([n, had]);
+        }
         if (said) refused[n] = said;
-        else if (!right(now) && !check.some((c) => c[0] === n)) check.push([n, had]);
       }
+      const held = {};
       if (check.length) {
         await open();
         for (const [n] of check) {
@@ -296,26 +309,27 @@ class RouterWebBrowser implements RouterBrowser {
           if (block && now.mode !== 'deny' && !now.others.length) {
             // Same press, saved for good the way the page saves a new MAC.
             now = await press(n, 'on+save', (w) => {
-              const deny = read().deny, was = w.modeClick;
-              const code = String(was), key = /(\\w+)(\\s*\\+=\\s*['"]&sessionKey)/;
-              if (!code.includes('wlSyncNvram')) {
-                if (key.test(code)) w.eval('modeClick = ' + code.replace(key, "\$1 += '&wlSyncNvram=1'; \$1\$2"));
-                else trace.push(n + ' has no place to ask for saving');
-              }
-              deny.click();
+              saving(w, 'modeClick');
+              read().deny.click();
             });
             await open();
             await go(n);
             now = read();
           }
-          if (block && !now.macs.includes(mac)) { now = await add(n); }
+          if (now.macs.includes(mac) !== block) {
+            await (block ? add(n) : remove(n, [mac], true));
+            await open();
+            await go(n);
+            now = read();
+          }
+          held[n] = right(now);
           trace.push(n + ' end: ' + now.mode + '/' + now.macs.length);
         }
       }
       const done = [], names2 = names.filter((n) => !refused[n]);
       let failed = false;
       for (const n of names2) {
-        if (check.some((c) => c[0] === n)) { await go(n); if (!right(read())) { failed = true; continue; } }
+        if (check.some((c) => c[0] === n) && !held[n]) { failed = true; continue; }
         done.push(n);
       }
       // Leave no name behind on a list that did not switch on.

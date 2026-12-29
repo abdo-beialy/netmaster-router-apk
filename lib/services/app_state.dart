@@ -159,6 +159,10 @@ class AppState extends ChangeNotifier {
   /// quicker than its Wi-Fi list. Only reads.
   Future<String> Function()? get readFirewallHelp => switch (_driver) { DzsZnidFtthDriver d => d.fetchFirewallHelp, _ => null };
 
+  /// Blocked on one Wi-Fi name but still free on the other.
+  bool isPartlyBlocked(ConnectedDevice d) =>
+      d.isBlocked && switch (_driver) { DzsZnidFtthDriver z => z.partBlocks.contains(d.mac), _ => false };
+
   /// Every step of the last block and its time.
   String get blockTimes => switch (_driver) { DzsZnidFtthDriver d => d.blockTimes, _ => '' };
 

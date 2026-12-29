@@ -109,7 +109,11 @@ class MacFilterPage {
           .toSet()
           .toList(),
       mode == null ? null : (mode.toLowerCase().startsWith('deny') ? 'deny' : mode.toLowerCase()),
-      extractMacs(page),
+      // Only rows that can be ticked: the page also shows a sample MAC.
+      {
+        for (final row in page.split(RegExp('<tr', caseSensitive: false)))
+          if (RegExp(r'''<input[^>]*\bname\s*=\s*['"]?rml\b''', caseSensitive: false).hasMatch(row)) ...extractMacs(row),
+      },
     );
   }
 
@@ -587,6 +591,9 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
         final all = await _filters();
         if (all.any((f) => f.mode == null || f.mode == 'allow')) return null;
         _listsOn = all.every((f) => f.mode == 'deny');
+        partBlocks = {
+          for (final f in all) ..._denied(f).where((m) => all.any((g) => !_denied(g).contains(m))),
+        };
         return {for (final f in all) ..._denied(f)};
       });
     } catch (_) {
@@ -619,6 +626,9 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
 
   @override
   Set<String> oldBlocks = {};
+
+  /// Blocked on one network but free on another.
+  Set<String> partBlocks = {};
   @override
   bool dropOldBlocks = false;
 
@@ -659,6 +669,7 @@ class DzsZnidFtthDriver extends RouterDriver implements HouseDnsControl, OldBloc
       if (PageScript.variable(radio, 'enbl_radio') != '0') throw StateError('$n: $says');
     }
     if (r.done.isEmpty) throw StateError(r.trace);
+    partBlocks.remove(mac);
     return CommandResult.confirmed;
   }
 
