@@ -18,6 +18,7 @@ class RouterWebBrowser implements RouterBrowser {
   int _next = 0;
   Completer<void>? _loaded;
   final _waiting = <int, Completer<Map<String, dynamic>>>{};
+  void Function()? _onStep;
 
   /// Answers "in", "sent", "wait". Fills the login form and presses its own
   /// button, in whichever frame it is, only when [press] is true.
@@ -297,6 +298,7 @@ class RouterWebBrowser implements RouterBrowser {
           if (!check.some((c) => c[0] === n)) check.push([n, had]);
         }
         if (said) refused[n] = said;
+        else if (n === order[0] && order.length > 1 && right(now)) tell(n);
       }
       const held = {};
       if (check.length) {
@@ -349,8 +351,9 @@ class RouterWebBrowser implements RouterBrowser {
 
   @override
   Future<FilterResult> filter(String mac, bool block,
-      {Iterable<String> skip = const [], bool dropOld = false, bool ready = false, String first = 'wl0'}) async {
+      {Iterable<String> skip = const [], bool dropOld = false, bool ready = false, String first = 'wl0', void Function()? onStep}) async {
     final Map v;
+    _onStep = onStep;
     try {
       v = await _ask(useFilter(mac, block, skip: skip, dropOld: dropOld, ready: ready, first: first), const Duration(seconds: 75)) as Map;
     } on TimeoutException {
@@ -359,6 +362,8 @@ class RouterWebBrowser implements RouterBrowser {
         reached = await _ask("return (window.nbTrace || []).join('\\n');", const Duration(seconds: 3));
       } catch (_) {}
       throw StateError('stopped after 75s\n${reached ?? 'the page does not answer'}');
+    } finally {
+      _onStep = null;
     }
     return (
       done: [for (final n in v['done'] as List) '$n'],
@@ -387,6 +392,8 @@ class RouterWebBrowser implements RouterBrowser {
       if (worker) { waiting.set(++next, r); worker.postMessage([next, ms]); }
     });
   }
+  // News before the answer.
+  const tell = (step) => $_channel.postMessage(JSON.stringify({ id: $id, step }));
   const sleep = async (ms) => {
     await window.nbTick(ms);
     // A newer request means nobody waits for this one any more.
@@ -404,6 +411,10 @@ class RouterWebBrowser implements RouterBrowser {
     await web.addJavaScriptChannel(_channel, onMessageReceived: (m) {
       try {
         final data = jsonDecode(m.message) as Map<String, dynamic>;
+        if (data['step'] != null) {
+          if (_waiting.containsKey(data['id'])) _onStep?.call();
+          return;
+        }
         _waiting.remove(data['id'])?.complete(data);
       } catch (_) {}
     });

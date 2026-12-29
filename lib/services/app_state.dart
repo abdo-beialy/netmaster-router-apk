@@ -155,9 +155,8 @@ class AppState extends ChangeNotifier {
   /// Blocks (true) and releases (false) the router is still working on.
   final pendingBlocks = <String, bool>{};
 
-  /// What the router says about blocking in its firewall, which would be
-  /// quicker than its Wi-Fi list. Only reads.
-  Future<String> Function()? get readFirewallHelp => switch (_driver) { DzsZnidFtthDriver d => d.fetchFirewallHelp, _ => null };
+  /// Of those, the ones already done on the first network.
+  final halfDone = <String>{};
 
   /// Blocked on one Wi-Fi name but still free on the other.
   bool isPartlyBlocked(ConnectedDevice d) =>
@@ -849,6 +848,14 @@ class AppState extends ChangeNotifier {
     if (driver case final OldBlockList d) d.dropOldBlocks = dropOld;
     final clock = Stopwatch()..start();
     pendingBlocks[device.mac] = block;
+    if (driver case final DzsZnidFtthDriver d) {
+      d.onFirstNetwork = (mac) {
+        for (final m in pendingBlocks.keys) {
+          if (normalizeMac(m) == mac) halfDone.add(m);
+        }
+        notifyListeners();
+      };
+    }
     notifyListeners();
     final name = nameOf(device);
     RouterWork.start(block ? t('الراوتر بيوقف $name', 'Blocking $name') : t('الراوتر بيرجّع $name', 'Releasing $name'));
@@ -857,6 +864,7 @@ class AppState extends ChangeNotifier {
       result = await driver.setDeviceBlocked(device.mac, block);
     } finally {
       pendingBlocks.remove(device.mac);
+      halfDone.remove(device.mac);
       blockSeconds = clock.elapsed.inSeconds;
       if (pendingBlocks.isEmpty) {
         RouterWork.stop(!_away

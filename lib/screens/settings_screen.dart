@@ -20,7 +20,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  bool _readingHelp = false;
   bool _runningDiag = false;
   String? _diagOutput;
 
@@ -170,23 +169,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 12),
         group([
           item(t('بيانات الدخول', 'Login details'), onTap: () => showRouterLogin(context, state)),
-          if (state.readFirewallHelp case final read?)
-            item(_readingHelp ? t('بيقرا…', 'Reading…') : t('جهّز الوقف السريع', 'Prepare the quick block'), onTap: () async {
-              if (_readingHelp) return;
-              setState(() => _readingHelp = true);
-              String? found;
-              try {
-                found = await read();
-              } catch (_) {}
-              if (found != null) await Clipboard.setData(ClipboardData(text: found));
-              if (!context.mounted) return;
-              setState(() => _readingHelp = false);
-              toast(
-                  context,
-                  found == null
-                      ? t('الراوتر مردش. جرّب تاني.', 'The router did not answer. Try again.')
-                      : t('اتنسخ. الصقه في الشات. مفيش حاجة اتغيرت في الراوتر.', 'Copied. Paste it in the chat. Nothing was changed.'));
-            }),
           item(t('صفحة الراوتر', 'Router page'),
               onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => AdminWebViewScreen(profile: active, isArabic: state.isArabic)))),

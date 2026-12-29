@@ -241,7 +241,9 @@ class _DeviceRowState extends State<_DeviceRow> {
                 if (state.isMyPhone(d)) ...[const SizedBox(width: 8), StatusTag(t('موبايلك', 'This phone'), c.ok)],
               ]),
               if (state.pendingBlocks[d.mac] case final on?)
-                Text(on ? t('الراوتر بيوقفه… كمّل عادي', 'The router is blocking it… carry on') : t('الراوتر بيرجّعه… كمّل عادي', 'The router is releasing it… carry on'),
+                Text(state.halfDone.contains(d.mac)
+                    ? on ? t('اتقفل على شبكة ✓ بيكمّل على التانية', 'Blocked on one network ✓ doing the other') : t('رجع على شبكة ✓ بيكمّل على التانية', 'Back on one network ✓ doing the other')
+                    : on ? t('الراوتر بيوقفه… كمّل عادي', 'The router is blocking it… carry on') : t('الراوتر بيرجّعه… كمّل عادي', 'The router is releasing it… carry on'),
                     style: context.text.bodySmall?.copyWith(color: c.accent, fontWeight: FontWeight.w600))
               else if (about.isNotEmpty) Text(about, style: context.text.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
               FittedBox(
